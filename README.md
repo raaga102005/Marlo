@@ -6,7 +6,8 @@ Indian wholesalers. It is built in 12 blocks: see [the block plan](docs/build-bl
 | Block | Status |
 | --- | --- |
 | 1. Shop records | Built |
-| 2 to 12 | Not started |
+| 2. Test bench | Built |
+| 3 to 12 | Not started |
 
 ## Block 1: Shop records
 
@@ -61,3 +62,66 @@ command again. If a row is wrong, the build names the file and row and keeps the
 
 Spelling mistakes ("chinni") belong to the Checker, block 4. Special prices for one
 customer and GST are not in the spec, so every customer sees one price and no tax is shown.
+
+## Block 2: Test bench
+
+100 made-up order messages with their correct orders, and the code that scores any version of
+Marlo against them. 70 messages are open, in `data/bench/open.csv`. The other 30 stay hidden
+while the Reader is tuned.
+
+### Run it
+
+```
+python -m marlo.records.build
+python -m marlo.bench bad
+```
+
+`bad` is a reader with 17 mistakes planted on purpose (`marlo/bench/bad_reader.py`). The bench
+should report 53 correct, 6 caught and 11 missed. To score a real reader, name any function
+that takes a `Message` and returns a `Reply` (both in `marlo/forms.py`):
+
+```
+python -m marlo.bench marlo.reader:read
+```
+
+It prints the totals and writes every answer to `bench-results.csv`.
+
+### What the scores mean
+
+| Verdict | Meaning |
+| --- | --- |
+| Correct | Everything is right, including what was left blank for a person to ask about |
+| Caught | Something is wrong, but each wrong part is blank or matches nothing in the shop, so a person would be asked |
+| Missed | Something is wrong and nothing would have warned anyone. A left-out item is always missed |
+
+It also reports cost and seconds per message. A reader that fails counts as caught, because the
+message goes to a person to type in, and failures are shown separately.
+
+The bench scores two kinds of answer. A `Form` is in the customer's words and comes from the
+Reader (block 3). Any of the shop's names for the same product counts as right, but "toor dal"
+for "dal" does not, because that is a guess. A `Draft` is in the shop's terms and comes from the
+Checker (block 4).
+
+### How the correct answers were decided
+
+- No quantity, or "do teen kilo" (two or three): ask.
+- No unit: ask, unless the shop sells that product only one way.
+- A name that fits several products ("dal", "surf", "parle g"): ask.
+- "The usual" or "same as last time": ask. The Investigator (block 8) will suggest an answer.
+- A correction inside the message: only the final version counts.
+- Greetings, payments, complaints and price questions: not an order.
+- Who is ordering comes from the phone number, or from the message if a clerk typed it in.
+
+Stock, price and credit are not scored here. They have one right answer for each order, so the
+Checker's own tests cover them.
+
+### The hidden messages
+
+`data/bench/hidden.csv` is not in this repo, and Git ignores it. Its fingerprint is in
+`hidden.sha256`, so when the file is published with the final score, anyone can check that it
+never changed. With the file in place, add `--hidden` to get totals only.
+
+### Changing a message
+
+Edit `open.csv` (in Excel, save as "CSV UTF-8"), then run `python -m pytest`. The tests check every
+answer against the shop records.
