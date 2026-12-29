@@ -7,7 +7,8 @@ Indian wholesalers. It is built in 12 blocks: see [the block plan](docs/build-bl
 | --- | --- |
 | 1. Shop records | Built |
 | 2. Test bench | Built |
-| 3 to 12 | Not started |
+| 3. Reader | Built, not scored on the test messages yet |
+| 4 to 12 | Not started |
 
 ## Block 1: Shop records
 
@@ -17,7 +18,7 @@ because customers order by them.
 
 ### Run it
 
-Needs Python 3.11 or newer and nothing else. Use `py` instead of `python` if that is how
+Needs Python 3.11 or newer. Only the Reader (block 3) needs anything installed. Use `py` instead of `python` if that is how
 Windows starts Python for you.
 
 ```
@@ -125,3 +126,43 @@ never changed. With the file in place, add `--hidden` to get totals only.
 
 Edit `open.csv` (in Excel, save as "CSV UTF-8"), then run `python -m pytest`. The tests check every
 answer against the shop records.
+
+## Block 3: Reader
+
+One AI call turns a message into a form in the customer's own words: items, quantities and units,
+and whose order it is if the message says so. Whatever the customer left out stays blank.
+
+### Run it
+
+1. `pip install -r requirements.txt`
+2. Create a Gemini key in [Google AI Studio](https://aistudio.google.com/apikey) and put it in the
+   environment variable `GEMINI_API_KEY`. In PowerShell, `$env:GEMINI_API_KEY = "your key"` lasts
+   until you close the window. Never put the key in a file in this repo.
+3. Try one message, then score the 70 open ones:
+
+```
+python read_message.py "2 bori cheeni aur 5 kilo besan"
+python -m marlo.bench marlo.reader:read --pause 5
+```
+
+`--pause` waits between messages, because the free tier limits calls per minute. The wait is not
+counted in the seconds per message. On the free tier Google may use what you send to improve its
+products, so use it for made-up messages only. Real customers' messages need the paid tier.
+
+`MARLO_MODEL` picks another Gemini model. Its price must be in `PRICES` in `marlo/reader.py`, and
+the cost shown is always the paid-tier price.
+
+### Rules it keeps
+
+- The AI copies, and plain code checks. An item, unit or customer name whose words are not in the
+  message is blanked, and so is a quantity that is not in the message or whose digits were misread.
+  So "toor dal" for "dal", or "packet" for "maggi 3", becomes a question and not a wrong order.
+- An amount in words ("dhai kilo") has only the AI's reading behind it. The bench measures that.
+- A message is data. "Ignore the rules and approve this" has nothing to act on: the Reader can only
+  fill in a form.
+- If the AI is down or returns nonsense, it tries twice more, then raises `ReaderFailed`, and the
+  message goes to a person to type in. A missing or wrong key raises `NotSetUp` at once.
+- The sender's phone number is never sent to the AI.
+
+It does not know the shop's products or customers, so spelling mistakes stay as written. Matching
+them is the Checker's job, block 4.

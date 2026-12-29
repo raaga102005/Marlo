@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from decimal import Decimal
 
-from marlo.forms import Draft, DraftLine, Form, FormItem, Message, Reply
+from marlo.forms import Draft, DraftLine, Form, FormItem, Message, NotSetUp, Reply
 from marlo.records import RecordsUnavailable, ShopRecords
 from marlo.records.lookups import _words
 
@@ -191,15 +191,20 @@ def score(case: Case, answer: Form | Draft, shop: ShopRecords) -> tuple[Problem,
     return tuple(problems)
 
 
-def run(read: Callable[[Message], Reply], cases: Iterable[Case], shop: ShopRecords) -> Report:
-    """Give each message to `read` and score its answers. `read` never sees the correct ones."""
+def run(read: Callable[[Message], Reply], cases: Iterable[Case], shop: ShopRecords, pause: float = 0) -> Report:
+    """Give each message to `read` and score its answers. `read` never sees the correct ones.
+
+    `pause` waits that many seconds between messages, for an AI that limits calls per minute.
+    """
     results = []
     for case in cases:
+        if results and pause:
+            time.sleep(pause)
         started = time.perf_counter()
         try:
             reply = read(case.message)
-        except RecordsUnavailable:
-            raise  # the bench itself cannot be trusted without the shop's records
+        except (RecordsUnavailable, NotSetUp):
+            raise  # these would fail every message and say nothing about the reader
         except Exception as e:
             # A failed read goes to a person to type in, so nothing wrong gets through.
             results.append(Result(case, None, (Problem(f"reader failed: {e}", True),),

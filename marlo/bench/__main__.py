@@ -15,7 +15,7 @@ import os
 import sys
 from pathlib import Path
 
-from marlo.forms import Draft, Form
+from marlo.forms import Draft, Form, NotSetUp
 from marlo.records import RecordsUnavailable, ShopRecords
 
 from .bad_reader import bad_reader
@@ -70,6 +70,7 @@ def main(arguments: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="python -m marlo.bench", description="Score a reader on the test messages.")
     parser.add_argument("reader", help="'bad', or module:function")
     parser.add_argument("--hidden", action="store_true", help="use the hidden messages and show totals only")
+    parser.add_argument("--pause", type=float, default=0, help="seconds to wait between messages")
     options = parser.parse_args(arguments)
     if options.reader != "bad" and ":" not in options.reader:
         parser.error("give the reader as module:function, such as marlo.reader:read")
@@ -84,7 +85,7 @@ def main(arguments: list[str] | None = None) -> None:
             module, _, name = options.reader.partition(":")
             sys.path.insert(0, os.getcwd())
             read = getattr(importlib.import_module(module), name)
-        report = run(read, cases, shop)
+        report = run(read, cases, shop, options.pause)
 
     print(summary(report))
     if options.hidden:
@@ -104,5 +105,5 @@ if __name__ == "__main__":
             stream.reconfigure(encoding="utf-8")  # Hindi on older Windows consoles
     try:
         main()
-    except (BadCases, RecordsUnavailable) as e:
+    except (BadCases, NotSetUp, RecordsUnavailable) as e:
         sys.exit(str(e))
