@@ -1,0 +1,108 @@
+"""Turn a folder of CSV files into the shop's SQLite database.
+
+    python -m marlo.records.build
+
+The CSV files are the ones to edit. The database is rebuilt from them each time,
+and nothing is replaced if any row is wrong.
+"""
+
+import csv
+import os
+import sqlite3
+from contextlib import closing
+from datetime import date
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+
+from .lookups import DATABASE
+
+SHOP_FOLDER = DATABASE.with_name("kirana")
+SCHEMA = Path(__file__).with_name("schema.sql")
+
+# Parents before children, so every reference already exists.
+TABLES = [
+    "shops", "products", "product_units", "product_nicknames", "unit_names", "substitutes",
+    "customers", "customer_nicknames", "orders", "order_items", "payments",
+]
+
+
+class BadData(ValueError):
+    """A CSV row that cannot be loaded. The message names the file and row."""
+
+
+def _scaled(text: str, scale: int) -> int:
+    value = Decimal(text) * scale
+    if value != value.to_integral_value():
+        raise ValueError(f"{text} has too many decimal places")
+    return int(value)
+
+
+# CSV column -> database column and how to convert it. Other columns load as they are.
+CONVERT = {
+    "stock": ("stock_milli", lambda t: _scaled(t, 1000)),
+    "size_in_base": ("size_milli", lambda t: _scaled(t, 1000)),
+    "quantity": ("quantity_milli", lambda t: _scaled(t, 1000)),
+    "price_rupees": ("price_paise", lambda t: _scaled(t, 100)),
+    "unit_price_rupees": ("unit_price_paise", lambda t: _scaled(t, 100)),
+    "credit_limit_rupees": ("credit_limit_paise", lambda t: _scaled(t, 100)),
+    "amount_rupees": ("amount_paise", lambda t: _scaled(t, 100)),
+    "order_date": ("order_date", lambda t: date.fromisoformat(t).isoformat()),
+    "paid_on": ("paid_on", lambda t: date.fromisoformat(t).isoformat()),
+}
+
+
+def _load(db: sqlite3.Connection, table: str, path: Path) -> None:
+    # utf-8-sig: Excel only shows Hindi correctly when the file has this marker.
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        for number, row in enumerate(csv.DictReader(f), start=2):
+            try:
+                values = {}
+                for column, text in row.items():
+                    name, convert = CONVERT.get(column, (column, str))
+                    text = text.strip()
+                    values[name] = convert(text) if text else None
+                columns = ", ".join(values)
+                marks = ", ".join("?" * len(values))
+                db.execute(f"INSERT INTO {table} ({columns}) VALUES ({marks})", list(values.values()))
+            except (ValueError, InvalidOperation, AttributeError, TypeError, sqlite3.Error) as e:
+                raise BadData(f"{path.name} row {number}: {e}") from e
+
+
+def _check(db: sqlite3.Connection) -> None:
+    """Mistakes that the table rules cannot catch."""
+    problems = [
+        f"{p}: no price for its own base unit ({u}) with size 1"
+        for p, u in db.execute(
+            "SELECT product_id, base_unit FROM products p WHERE NOT EXISTS (SELECT 1 FROM product_units u "
+            "WHERE u.shop_id = p.shop_id AND u.product_id = p.product_id "
+            "AND u.unit = p.base_unit AND u.size_milli = 1000)")
+    ] + [
+        f"{pay}: pays for order {order}, which belongs to another customer"
+        for pay, order in db.execute(
+            "SELECT payment_id, p.order_id FROM payments p JOIN orders o USING (shop_id, order_id) "
+            "WHERE p.customer_id <> o.customer_id")
+    ]
+    if problems:
+        raise BadData("; ".join(problems))
+
+
+def build(folder: Path = SHOP_FOLDER, database: Path = DATABASE) -> Path:
+    folder, database = Path(folder), Path(database)
+    draft = database.with_suffix(".draft")
+    draft.unlink(missing_ok=True)
+    try:
+        with closing(sqlite3.connect(draft)) as db:
+            db.execute("PRAGMA foreign_keys = ON")
+            db.executescript(SCHEMA.read_text(encoding="utf-8"))
+            for table in TABLES:
+                _load(db, table, folder / f"{table}.csv")
+            _check(db)
+            db.commit()
+        os.replace(draft, database)
+    finally:
+        draft.unlink(missing_ok=True)
+    return database
+
+
+if __name__ == "__main__":
+    print(f"Built {build()}")

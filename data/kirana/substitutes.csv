@@ -1,0 +1,11 @@
+﻿shop_id,product_id,substitute_id,rank
+kirana,ghee-amul-1l,ghee-gowardhan-1l,1
+kirana,ghee-gowardhan-1l,ghee-amul-1l,1
+kirana,tea-red-label-500,tea-tata-gold-500,1
+kirana,tea-red-label-500,tea-loose,2
+kirana,tea-tata-gold-500,tea-red-label-500,1
+kirana,rice-tukda,rice-parmal,1
+kirana,oil-soya-1l,vanaspati-1l,1
+kirana,surf-excel-1kg,wheel-1kg,1
+kirana,atta-aashirvaad-10,atta-aashirvaad-5,1
+kirana,atta-aashirvaad-5,atta-aashirvaad-10,1

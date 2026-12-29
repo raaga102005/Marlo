@@ -1,0 +1,147 @@
+﻿shop_id,product_id,nickname
+kirana,sugar,cheeni
+kirana,sugar,chini
+kirana,sugar,shakkar
+kirana,sugar,shakar
+kirana,sugar,शक्कर
+kirana,rice-basmati,basmati
+kirana,rice-basmati,basmati chawal
+kirana,rice-basmati,बासमती
+kirana,rice-parmal,parmal
+kirana,rice-parmal,parmal chawal
+kirana,rice-parmal,sada chawal
+kirana,rice-tukda,tukda
+kirana,rice-tukda,tukda chawal
+kirana,rice-tukda,basmati tukda
+kirana,rice-tukda,टुकड़ा
+kirana,dal-toor,arhar
+kirana,dal-toor,arhar dal
+kirana,dal-toor,tuar dal
+kirana,dal-toor,tur dal
+kirana,dal-toor,अरहर दाल
+kirana,dal-moong,mung dal
+kirana,dal-moong,moong dhuli
+kirana,dal-moong,मूँग दाल
+kirana,dal-chana,channa dal
+kirana,dal-masoor,masur dal
+kirana,dal-masoor,lal dal
+kirana,dal-urad,udad dal
+kirana,chana-kabuli,chole
+kirana,chana-kabuli,kabli chana
+kirana,chana-kabuli,safed chana
+kirana,chana-kabuli,छोले
+kirana,chana-kala,desi chana
+kirana,chana-kala,black chana
+kirana,rajma,rajmah
+kirana,rajma,kidney beans
+kirana,atta-loose,chakki atta
+kirana,atta-loose,khula atta
+kirana,atta-loose,loose atta
+kirana,atta-loose,खुला आटा
+kirana,atta-aashirvaad-10,aashirvaad atta 10kg
+kirana,atta-aashirvaad-10,ashirwad atta 10kg
+kirana,atta-aashirvaad-10,ashirvad atta 10 kilo
+kirana,atta-aashirvaad-10,aashirwad 10kg
+kirana,atta-aashirvaad-5,aashirvaad atta 5kg
+kirana,atta-aashirvaad-5,ashirwad atta 5kg
+kirana,atta-aashirvaad-5,ashirvad atta 5 kilo
+kirana,atta-aashirvaad-5,aashirwad 5kg
+kirana,maida,refined flour
+kirana,sooji,suji
+kirana,sooji,rava
+kirana,sooji,rawa
+kirana,sooji,रवा
+kirana,besan,gram flour
+kirana,poha,chivda
+kirana,poha,chura
+kirana,poha,चूड़ा
+kirana,salt-tata,tata namak
+kirana,salt-tata,namak
+kirana,salt-tata,salt
+kirana,salt-tata,tata salt
+kirana,salt-tata,नमक
+kirana,salt-tata,टाटा नमक
+kirana,gur,gur
+kirana,gur,gud
+kirana,gur,goodh
+kirana,peanuts,moongfali
+kirana,peanuts,mungfali
+kirana,peanuts,singdana
+kirana,peanuts,दाना
+kirana,oil-soya-1l,fortune soyabean tel 1 litre
+kirana,oil-soya-1l,fortune soya tel
+kirana,oil-soya-1l,fortune oil
+kirana,oil-soya-1l,fortune tel
+kirana,oil-soya-1l,soyabean oil pouch
+kirana,oil-mustard-1l,sarson tel 1 litre
+kirana,oil-mustard-1l,kachi ghani
+kirana,oil-mustard-1l,kachi ghani tel
+kirana,oil-mustard-1l,fortune sarson tel
+kirana,oil-mustard-1l,sarso tel bottle
+kirana,oil-soya-tin,soyabean tel tin
+kirana,oil-soya-tin,soya tel tin
+kirana,oil-soya-tin,refined tel tin
+kirana,oil-soya-tin,refined tin
+kirana,oil-mustard-tin,sarson tel tin
+kirana,oil-mustard-tin,sarso tel tin
+kirana,oil-mustard-tin,sarson ka tel tin
+kirana,vanaspati-1l,dalda
+kirana,vanaspati-1l,vanaspati ghee
+kirana,vanaspati-1l,dalda ghee
+kirana,vanaspati-1l,डालडा
+kirana,ghee-amul-1l,amul ghee
+kirana,ghee-amul-1l,desi ghee amul
+kirana,ghee-amul-1l,amul ka ghee
+kirana,ghee-gowardhan-1l,gowardhan ghee
+kirana,ghee-gowardhan-1l,govardhan ghee
+kirana,haldi,haldi
+kirana,haldi,haldi powder
+kirana,haldi,हल्दी
+kirana,mirch,lal mirch
+kirana,mirch,mirchi powder
+kirana,mirch,lal mirchi
+kirana,mirch,लाल मिर्च
+kirana,dhaniya,dhaniya
+kirana,dhaniya,dhania powder
+kirana,dhaniya,dhaniya powder
+kirana,dhaniya,धनिया
+kirana,jeera,jeera
+kirana,jeera,zeera
+kirana,jeera,jira
+kirana,jeera,sabut jeera
+kirana,tea-red-label-500,red label
+kirana,tea-red-label-500,red label chai
+kirana,tea-red-label-500,red label chai patti
+kirana,tea-red-label-500,lal label
+kirana,tea-tata-gold-500,tata gold
+kirana,tea-tata-gold-500,tata gold chai
+kirana,tea-tata-gold-500,tata gold chai patti
+kirana,tea-tata-gold-500,tata tea
+kirana,tea-loose,khuli chai
+kirana,tea-loose,khuli chai patti
+kirana,tea-loose,loose chai patti
+kirana,parle-g-5,parle g 5 wala
+kirana,parle-g-5,parle g 5 rupay wala
+kirana,parle-g-5,parle g chota
+kirana,parle-g-5,parle g small
+kirana,parle-g-10,parle g 10 wala
+kirana,parle-g-10,parle g 10 rupay wala
+kirana,parle-g-10,parle g bada
+kirana,parle-g-10,parle g large
+kirana,maggi-70,maggi
+kirana,maggi-70,maggie
+kirana,maggi-70,magi
+kirana,maggi-70,maggi noodles
+kirana,maggi-70,मैगी
+kirana,surf-excel-1kg,surf
+kirana,surf-excel-1kg,surf excel
+kirana,surf-excel-1kg,सर्फ
+kirana,wheel-1kg,surf
+kirana,wheel-1kg,wheel
+kirana,wheel-1kg,wheel surf
+kirana,wheel-1kg,wheel powder
+kirana,wheel-1kg,सर्फ
+kirana,lifebuoy-100,lifebuoy
+kirana,lifebuoy-100,lifeboy
+kirana,lifebuoy-100,lifebuoy sabun
+kirana,lifebuoy-100,laal sabun
