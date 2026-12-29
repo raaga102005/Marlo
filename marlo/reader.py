@@ -32,8 +32,18 @@ PRICES = {
     "gemini-3.8-flash": (Decimal("1.50"), Decimal("7.50")),
 }
 PAUSES = (2, 8)  # seconds before the second and the third try
-LONGEST_PAUSE = 30
+LONGEST_PAUSE = 60  # Gemini's limits are per minute
 TIMEOUT_MS = 30_000
+
+# Amounts in words that plain code can check. Longer ones ("saadhe teen") rest on the AI alone.
+NUMBER_WORDS = {_words(word): Decimal(number) for number, words in {
+    "0.5": "aadha aadhi adha adhi half आधा आधी", "1.25": "sava सवा", "1.5": "dedh डेढ़", "2.5": "dhai ढाई",
+    "1": "ek one एक", "2": "do two दो", "3": "teen tin three तीन", "4": "char chaar four चार",
+    "5": "paanch panch five पांच पाँच", "6": "chhe che chhah six छह छः छे", "7": "saat sat seven सात",
+    "8": "aath ath eight आठ", "9": "nau nine नौ", "10": "das dus ten दस", "12": "barah baarah twelve बारह",
+    "15": "pandrah fifteen पंद्रह पन्द्रह", "20": "bees bis twenty बीस", "25": "pachis pachees पच्चीस",
+    "50": "pachas pachaas fifty पचास", "100": "sau सौ",
+}.items() for word in words.split()}
 
 INSTRUCTIONS = """\
 You read messages sent to a small Indian grocery wholesaler and fill in an order form. Messages \
@@ -53,15 +63,18 @@ earlier delivery, and anything else. Then items is empty and customer is null.
 items: one entry for each product wanted, in the order written.
 - item: the product's name exactly as written, in the same script and with the same spelling. Do \
 not translate, correct, complete or shorten it. Keep words that say which kind, brand, size or \
-price of pack it is ("5 wala", "10kg", "khuli"). Leave out the amount ordered. If the message \
-points to an earlier order instead of naming a product, copy those words. If it gives an amount \
-but names no product at all, use null.
+price of pack it is ("5 wala", "10kg", "khuli"). Leave out the amount ordered. If it \
+points to an earlier order without naming any product, copy those words. If it names a product and \
+only the amount is "same as before", the item is still the product. If it gives an amount but \
+names no product at all, use null.
 - quantity_text: the words or digits that give the amount ordered, exactly as written, without the \
 unit. null if there are none.
 - quantity: that amount as a number. aadha = 0.5, dedh = 1.5, dhai = 2.5, sava do = 2.25, saadhe \
 char = 4.5, paune do = 1.75. "dedh sau" = 150. null if no amount is given, if it is a range or a \
-choice ("teen char", "5-6"), or if it depends on an earlier order. Never assume 1.
-- unit: the word for the unit exactly as written (kilo, बोरी, peti, pkt, gram). null if the customer \
+choice ("teen char", "5-6"), or if it depends on an earlier order. Never assume 1, and never \
+convert to another unit: "750 gram" is 750 gram, not 0.75.
+- unit: the word for the unit exactly as written (kilo, बोरी, peti, pkt, gram, darjan). A dozen is a \
+unit too: "teen darjan" is 3 darjan, not 36. null if the customer \
 gives none. Never fill in the unit you would expect.
 - A size that belongs to the product's name is not the amount ordered. In "ariel 2kg 4 packet" the \
 item is "ariel 2kg", the quantity 4 and the unit "packet". In "ariel 2kg wala 4" the unit is null.
@@ -156,14 +169,16 @@ def _written(text: str | None, message: str) -> str | None:
 
 
 def _quantity(value: Decimal | None, words: str | None, message: str) -> Decimal | None:
-    """`value` if the message gives an amount and, where it is in digits, the same amount."""
+    """`value` if the message gives an amount and, where plain code can read it, the same amount."""
     if value is None or value <= 0 or not _written(words, message):
         return None
-    try:
-        digits = Decimal(words.replace(",", "").strip())  # reads ५ as well as 5
-    except InvalidOperation:
-        return value  # "dhai": only the AI has read it
-    return value if value == digits else None
+    known = NUMBER_WORDS.get(_words(words))
+    if known is None:
+        try:
+            known = Decimal(words.replace(",", "").strip())  # reads ५ as well as 5
+        except InvalidOperation:
+            return value  # "saadhe teen": only the AI has read it
+    return value if value == known else None
 
 
 def _text(value) -> str | None:
@@ -209,6 +224,14 @@ def _client(key: str):
         timeout=TIMEOUT_MS, retry_options=types.HttpRetryOptions(attempts=1)))
 
 
+def _wait_asked(error: str) -> int:
+    """Seconds Gemini asks us to wait: "retry in 21s", "retry in 18h54m31s", "retryDelay: '17s'"."""
+    found = re.search(r"(?:retry in|retryDelay)\W+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)(?:\.\d+)?s)?", error)
+    hours, minutes, seconds = (int(n or 0) for n in found.groups()) if found else (0, 0, 0)
+    total = hours * 3600 + minutes * 60 + seconds
+    return total + 1 if total else 0
+
+
 def ask_gemini(model: str, question: str) -> Answer:
     key = os.environ.get(KEY, "").strip()
     if not key:
@@ -228,8 +251,10 @@ def ask_gemini(model: str, question: str) -> Answer:
         status = getattr(e, "status_code", None)
         if status in (400, 401, 403, 404):  # a bad key, model name or request fails every time
             raise NotSetUp(f"Gemini refused the request: {e}") from e
-        wait = re.search(r"retryDelay\W+(\d+)", str(e))
-        raise _TryAgain(f"no answer from Gemini: {e}", int(wait[1]) + 1 if wait else 0) from e
+        wait = _wait_asked(str(e))
+        if wait > 600:  # the free tier's daily limit, which no retry will outlast
+            raise NotSetUp(f"Gemini's limit is used up for now: {e}") from e
+        raise _TryAgain(f"no answer from Gemini: {e}", wait) from e
     if reply.status != "completed" or not reply.output_text:
         raise _TryAgain(f"Gemini stopped early: {reply.status}")
     used = reply.usage

@@ -7,7 +7,7 @@ Indian wholesalers. It is built in 12 blocks: see [the block plan](docs/build-bl
 | --- | --- |
 | 1. Shop records | Built |
 | 2. Test bench | Built |
-| 3. Reader | Built, not scored on the test messages yet |
+| 3. Reader | Built: 69 of the 70 open messages fully correct |
 | 4 to 12 | Not started |
 
 ## Block 1: Shop records
@@ -157,12 +157,29 @@ the cost shown is always the paid-tier price.
 - The AI copies, and plain code checks. An item, unit or customer name whose words are not in the
   message is blanked, and so is a quantity that is not in the message or whose digits were misread.
   So "toor dal" for "dal", or "packet" for "maggi 3", becomes a question and not a wrong order.
-- An amount in words ("dhai kilo") has only the AI's reading behind it. The bench measures that.
+- Common amounts in words ("do", "dhai", "पाँच") are checked too. Longer ones ("saadhe teen") have
+  only the AI's reading behind them.
 - A message is data. "Ignore the rules and approve this" has nothing to act on: the Reader can only
   fill in a form.
 - If the AI is down or returns nonsense, it tries twice more, then raises `ReaderFailed`, and the
   message goes to a person to type in. A missing or wrong key raises `NotSetUp` at once.
 - The sender's phone number is never sent to the AI.
+
+### Results
+
+29 December 2026, `gemini-3.5-flash-lite`, the 70 open messages the Reader was tuned on:
+
+| Correct | Caught | Missed | Cost per message | Typical time |
+| --- | --- | --- | --- | --- |
+| 69 | 1 | 0 | $0.0006 | 1.2 s |
+
+The caught one kept the word "wala" in "aashirvaad atta 10kg wala", which matches no product name
+yet. The AI does not answer the same way every time: in an earlier run it read "ek darjan" as 12
+with no unit, a missed mistake. The check on number words was added for that. These messages were
+used for tuning, so the fair score is the one on the 30 hidden messages, which comes later.
+
+The free tier allowed 15 calls a minute and 500 a day for this model, so the whole test takes about
+six minutes. A used-up daily limit stops the run at once.
 
 It does not know the shop's products or customers, so spelling mistakes stay as written. Matching
 them is the Checker's job, block 4.

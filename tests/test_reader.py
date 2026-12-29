@@ -8,8 +8,9 @@ import pytest
 from marlo.bench import load_open, run
 from marlo.bench.scoring import CORRECT
 from marlo.forms import Form, FormItem, Message, NotSetUp
-from marlo.reader import (DEFAULT_MODEL, INSTRUCTIONS, KEY, PAUSES, PRICES, Answer, ReaderFailed, _TryAgain, ask_gemini,
-                          make_reader, to_form)
+from marlo.records.lookups import _words
+from marlo.reader import (DEFAULT_MODEL, INSTRUCTIONS, KEY, NUMBER_WORDS, PAUSES, PRICES, Answer, ReaderFailed,
+                          _TryAgain, ask_gemini, make_reader, to_form)
 
 
 def answer(*items, is_order=True, customer=None):
@@ -54,6 +55,9 @@ def test_a_faithful_answer_is_kept_whole():
     ("cheeni bhej do", ("cheeni", "1", 1, None), FormItem("cheeni")),            # with made-up proof
     ("cheeni 12 kg", ("cheeni", "12", 21, "kg"), FormItem("cheeni", None, "kg")),  # digits misread
     ("cheeni ५ किलो", ("cheeni", "५", 6, "किलो"), FormItem("cheeni", None, "किलो")),
+    ("do kilo cheeni", ("cheeni", "do", 10, "kilo"), FormItem("cheeni", None, "kilo")),
+    ("ek darjan sabun", ("sabun", "ek", 12, "darjan"), FormItem("sabun", None, "darjan")),
+    ("डेढ़ किलो जीरा", ("जीरा", "डेढ़", 2.5, "किलो"), FormItem("जीरा", None, "किलो")),
     ("cheeni 0 kg", ("cheeni", "0", 0, "kg"), FormItem("cheeni", None, "kg")),
     ("चीनी 2 किलो", ("cheeni", "2", 2, "किलो"), FormItem(None, 2, "किलो")),        # changed the script
 ])
@@ -65,6 +69,8 @@ def test_what_the_customer_did_not_write_is_blanked(message, item, expected):
     ("jeera 2kg", ("jeera", "2", 2, "kg"), FormItem("jeera", 2, "kg")),
     ("Cheeni 1,000 KG", ("cheeni", "1,000", 1000, "kg"), FormItem("cheeni", 1000, "kg")),
     ("chawal ५ किलो", ("chawal", "५", 5, "किलो"), FormItem("chawal", 5, "किलो")),
+    ("Dhai kilo jeera", ("jeera", "dhai", 2.5, "kilo"), FormItem("jeera", "2.5", "kilo")),
+    ("saadhe teen kilo jeera", ("jeera", "saadhe teen", 3.5, "kilo"), FormItem("jeera", "3.5", "kilo")),
     ("2.5 kg jeera", ("jeera", "2.5", 2.5, "kg"), FormItem("jeera", "2.5", "kg")),
     ("Parle-G 5 wala 2 peti", ("parle g 5 wala", "2", 2, "peti"), FormItem("parle g 5 wala", 2, "peti")),
 ])
@@ -100,7 +106,7 @@ def test_it_gives_up_after_two_more_tries():
 def test_it_waits_as_long_as_the_ai_asks_but_not_forever():
     read, _, pauses = reader(_TryAgain("busy", 17), _TryAgain("busy", 4000), GOOD)
     read(Message("2 bori cheeni"))
-    assert pauses == [17, 30]
+    assert pauses == [17, 60]
 
 
 def test_failed_tries_are_paid_for_too():
@@ -135,13 +141,21 @@ class Refuses:
 
 @pytest.mark.parametrize("status, kind", [(400, NotSetUp), (403, NotSetUp), (404, NotSetUp), (429, _TryAgain),
                                           (500, _TryAgain), (503, _TryAgain), (None, _TryAgain)])
-def test_only_passing_trouble_is_tried_again(status, kind, monkeypatch):
+@pytest.mark.parametrize("wait", ["'retryDelay': '17s'", "Rate limit exceeded. Please retry in 17s or"])
+def test_only_passing_trouble_is_tried_again(status, kind, wait, monkeypatch):
     monkeypatch.setenv(KEY, "x")
-    monkeypatch.setattr("marlo.reader._client", lambda key: Refuses(status, "'retryDelay': '17s'"))
+    monkeypatch.setattr("marlo.reader._client", lambda key: Refuses(status, wait))
     with pytest.raises(kind) as e:
         ask_gemini(DEFAULT_MODEL, "hi")
     if kind is _TryAgain:
         assert e.value.pause == 18
+
+
+def test_a_used_up_daily_limit_stops_at_once(monkeypatch):
+    monkeypatch.setenv(KEY, "x")
+    monkeypatch.setattr("marlo.reader._client", lambda key: Refuses(429, "500 requests per day. Please retry in 18h54m31s"))
+    with pytest.raises(NotSetUp, match="used up"):
+        ask_gemini(DEFAULT_MODEL, "hi")
 
 
 # Privacy, and an honest test
@@ -164,11 +178,18 @@ def test_the_checks_never_spoil_a_correct_answer(shop):
 
     def ask(_, question):
         case = by_message[question.split("Message: ", 1)[1]]
-        # "do" for 2 is not in the answer key, so digits prove themselves and words are any word
-        words = [w for w in case.message.text.split() if w.isalpha() or not any(c.isdigit() for c in w)]
+        text = case.message.text
+
+        def amount(quantity):
+            """The words behind an amount: its digits, its number word, or else any other word."""
+            if quantity is None or f"{quantity:f}" in text:
+                return quantity and f"{quantity:f}"
+            words = [w for w in text.split() if not any(c.isdigit() for c in w)]
+            exact = [w for w in words if NUMBER_WORDS.get(_words(w)) == quantity]
+            return (exact or [w for w in words if _words(w) and _words(w) not in NUMBER_WORDS])[0]
+
         return Answer(answer(*(
-            (l.item, None if l.quantity is None else f"{l.quantity:f}" if f"{l.quantity:f}" in case.message.text
-             else words[0], None if l.quantity is None else float(l.quantity), l.unit)
+            (l.item, amount(l.quantity), None if l.quantity is None else float(l.quantity), l.unit)
             for l in case.lines), is_order=case.is_order, customer=case.customer))
 
     report = run(make_reader(DEFAULT_MODEL, ask), cases, shop)
