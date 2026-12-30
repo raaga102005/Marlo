@@ -2,8 +2,8 @@
 
     python -m marlo.records.build
 
-The CSV files are the ones to edit. The database is rebuilt from them each time,
-and nothing is replaced if any row is wrong.
+The CSV files are the ones to edit. The shop's records are replaced from them each time,
+and nothing is replaced if any row is wrong. Orders in the Order book (block 5) are kept.
 """
 
 import csv
@@ -86,8 +86,62 @@ def _check(db: sqlite3.Connection) -> None:
         raise BadData("; ".join(problems))
 
 
+BOOKED = "(shop_id, order_id) IN (SELECT shop_id, order_id FROM {}requests)"  # orders the Order book saved
+
+
+def _has_book(database: Path) -> bool:
+    """Whether this database can hold saved orders. If that is unclear, stop: never overwrite them."""
+    if not database.exists():
+        return False
+    try:
+        with closing(sqlite3.connect(database)) as db:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+    except sqlite3.Error as e:
+        raise BadData(f"{database} cannot be read, and may hold saved orders. Move it away first: {e}") from e
+    if version not in (0, 1):
+        raise BadData(f"{database} was made by a newer Marlo")
+    return version == 1
+
+
+def _copy_booked(draft: sqlite3.Connection, database: Path) -> None:
+    """Put the saved orders beside the new records, to prove that they still fit."""
+    draft.commit()
+    draft.execute("ATTACH ? AS live", [str(database)])
+    for table in ("orders", "order_items"):
+        try:
+            draft.execute(f"INSERT INTO main.{table} SELECT * FROM live.{table} WHERE {BOOKED.format('live.')}")
+        except sqlite3.IntegrityError as e:
+            raise BadData("A saved order needs a customer, product or unit that is no longer in the CSV files. "
+                          f"Put it back: {e}") from e
+    draft.commit()
+    draft.execute("DETACH live")
+
+
+def _swap(draft: Path, database: Path) -> None:
+    """Replace the shop's records inside the live database, all at once, and leave the Order book alone."""
+    with closing(sqlite3.connect(database, isolation_level=None)) as db:
+        db.execute("PRAGMA foreign_keys = ON")
+        db.execute("ATTACH ? AS new", [str(draft)])
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("PRAGMA defer_foreign_keys = ON")
+            for table in TABLES:
+                own = f"WHERE NOT {BOOKED.format('main.')}" if table in ("orders", "order_items") else ""
+                db.execute(f"DELETE FROM main.{table} {own}")
+                db.execute(f"INSERT INTO main.{table} SELECT * FROM new.{table} {own} ORDER BY rowid")
+            # Saved orders are newer than the CSV's, and lookups use row order within a day.
+            db.execute(f"UPDATE main.orders SET rowid = rowid + (SELECT max(rowid) FROM main.orders) "
+                       f"WHERE {BOOKED.format('main.')}")
+            db.execute("COMMIT")
+        except sqlite3.Error as e:
+            if db.in_transaction:
+                db.execute("ROLLBACK")
+            raise BadData(f"The shop was not rebuilt, and nothing changed: {e}") from e
+
+
 def build(folder: Path = SHOP_FOLDER, database: Path = DATABASE) -> Path:
     folder, database = Path(folder), Path(database)
+    keep = _has_book(database)
     draft = database.with_suffix(".draft")
     draft.unlink(missing_ok=True)
     try:
@@ -95,10 +149,15 @@ def build(folder: Path = SHOP_FOLDER, database: Path = DATABASE) -> Path:
             db.execute("PRAGMA foreign_keys = ON")
             db.executescript(SCHEMA.read_text(encoding="utf-8"))
             for table in TABLES:
+                if keep and table == "orders":
+                    _copy_booked(db, database)
                 _load(db, table, folder / f"{table}.csv")
             _check(db)
             db.commit()
-        os.replace(draft, database)
+        if keep:
+            _swap(draft, database)
+        else:
+            os.replace(draft, database)
     finally:
         draft.unlink(missing_ok=True)
     return database

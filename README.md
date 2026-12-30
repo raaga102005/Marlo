@@ -9,7 +9,8 @@ Indian wholesalers. It is built in 12 blocks: see [the block plan](docs/build-bl
 | 2. Test bench | Built |
 | 3. Reader | Built: 69 of the 70 open messages fully correct |
 | 4. Checker | Built: all 70 open messages matched correctly |
-| 5 to 12 | Not started |
+| 5. Order book | Built: approving twice creates one order and one invoice |
+| 6 to 12 | Not started |
 
 ## Block 1: Shop records
 
@@ -52,7 +53,7 @@ To run the tests: `pip install -r requirements-dev.txt`, then `python -m pytest`
 - An ambiguous name returns every candidate. Choosing or asking is a later block's job.
 - An unknown id raises `NotFound`. Unreadable records raise `RecordsUnavailable`, so
   nothing downstream can mistake a failure for "in stock".
-- The database is opened read-only. Only the Order book (block 5) will write orders.
+- The lookups open the database read-only. Only the Order book (block 5) writes orders.
 - Every table has a `shop_id`, and every lookup stays inside one shop.
 - Approved orders that are not delivered yet hold both stock and credit.
 
@@ -60,6 +61,8 @@ To run the tests: `pip install -r requirements-dev.txt`, then `python -m pytest`
 
 Edit the CSV files in `data/kirana` (Excel works: save as "CSV UTF-8"), then run the build
 command again. If a row is wrong, the build names the file and row and keeps the old database.
+Orders saved in the Order book are kept too. A change that would break one, such as removing a
+product it contains, is refused.
 
 ### Left out on purpose
 
@@ -245,3 +248,55 @@ built with these messages in view, so the fair score is the one on the 30 hidden
 Each letter of each product name was also changed, dropped, doubled or swapped, about 204,000 typos.
 84% matched nothing, so a person would ask. 16% found the right product. 36 found a wrong one, nearly
 all because the typo is itself another word the shop uses ("chini" to "chili").
+
+## Block 5: Order book
+
+Plain code, no AI. The only part of Marlo that writes: orders, draft invoices and the history of
+every step. The rest can only ask it to.
+
+### Run it
+
+`add` needs the Gemini key from block 3. If your `data/shop.db` is from before this block, run the
+build command once first.
+
+```
+python -m marlo.records.build
+python order_book.py add "2 bori cheeni aur 5 kilo besan" --from "+91 00000 00001"
+python order_book.py list
+python order_book.py show ORD-1
+python order_book.py approve ORD-1 --check 1 --by Asha
+```
+
+### The life of an order
+
+1. `receive` gives the message an order number before the AI sees it, so a failure never loses it.
+2. `record_reading` and `record_check` keep what the AI read and what the Checker found.
+   `marlo/run.py` does these first two steps in one go.
+3. A person approves, corrects or rejects. A correction is checked again and still needs approving.
+4. Approving saves the order, its lines, its draft invoice and the history line together, or none.
+
+### Rules it keeps
+
+- Approving twice, or eight people at the same moment, creates one order and one invoice. The later
+  ones are told who did it first.
+- Approval is for what the person saw. Price, stock and credit are checked again inside the save. If
+  a price moved, or there is a new problem, nothing is saved and the person is shown what changed.
+- An unclear order cannot be approved, only corrected or rejected. A stopped one can, and the history
+  keeps the warnings that were accepted.
+- Every decision has a person's name. Corrections and rejections need a reason, and a correction says
+  whether it was Marlo's mistake, for the track record in block 9.
+- The same words from the same sender within 24 hours are marked as a possible duplicate. A person
+  may still approve both.
+- History can be added to, never changed or deleted. The database itself refuses.
+- A waiting order holds no stock or credit. An approved one holds both.
+- If the records cannot be read or written, it stops with an error and nothing is saved.
+
+### Not here yet
+
+- Nothing marks an order as delivered or cancels an approved one, so approved orders go on holding
+  stock and credit.
+- An unknown phone number needs a customer before its order can be approved. New customers are added
+  in `data/kirana/customers.csv`.
+- Names are typed in, not logged in. Real logins are block 12.
+- Invoices are drafts with a due date from the customer's credit days. They have no tax and no
+  official invoice number, and nothing is sent.
