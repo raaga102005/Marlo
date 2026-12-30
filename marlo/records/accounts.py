@@ -7,6 +7,7 @@ follow-up (block 11) uses it. Names and phone numbers are not in the answers.
 """
 
 import argparse
+import os
 import re
 from collections.abc import Callable
 from datetime import date
@@ -17,6 +18,7 @@ from mcp.server import MCPServer
 
 from marlo.payments import DISPUTED, HABIT, PROMISED, Account, account
 
+from . import store
 from .lookups import DATABASE, NotFound, RecordsUnavailable, ShopRecords
 
 
@@ -25,7 +27,7 @@ def _hide_numbers(text: str) -> str:
     return re.sub(r"\+?\d(?:[\s()-]*\d){8,}", "[number]", text)
 
 
-def accounts_server(customer_id: str, today: date, shop_id: str = "kirana", database: Path = DATABASE) -> MCPServer:
+def accounts_server(customer_id: str, today: date, shop_id: str = "kirana", database: store.Where = DATABASE) -> MCPServer:
     server = MCPServer("Customer account", log_level="WARNING")
 
     def answer(question: Callable[[Account], dict]) -> dict:
@@ -73,9 +75,9 @@ def main() -> None:
     parser.add_argument("customer")
     parser.add_argument("--today", type=date.fromisoformat, required=True)
     parser.add_argument("--shop", default="kirana")
-    parser.add_argument("--where", type=Path, default=DATABASE, help="the database file")
+    parser.add_argument("--where", type=Path, help=f"the database file. Or its address in {store.ADDRESS}")
     o = parser.parse_args()
-    accounts_server(o.customer, o.today, o.shop, o.where).run()
+    accounts_server(o.customer, o.today, o.shop, o.where or os.environ.get(store.ADDRESS) or DATABASE).run()
 
 
 if __name__ == "__main__":

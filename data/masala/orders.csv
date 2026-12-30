@@ -1,0 +1,5 @@
+﻿shop_id,order_id,customer_id,order_date,status
+masala,SM-201,hotel-shipra,2026-11-28,delivered
+masala,SM-202,tiwari-namkeen,2026-12-05,delivered
+masala,SM-203,sharma-kirana,2026-12-12,delivered
+masala,SM-204,hotel-shipra,2026-12-20,delivered

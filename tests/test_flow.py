@@ -146,6 +146,8 @@ def test_a_cut_off_approval_does_not_count_for_a_new_price(database, book, folde
 
 # Losing the flow's own file
 
+
+@pytest.mark.sqlite_file
 def test_the_place_is_worked_out_again_if_the_flows_file_is_lost(database, book):
     with OrderFlow(book, lambda m: Reply(SUGAR)) as flow:
         flow.take(MESSAGE)
@@ -174,6 +176,7 @@ def test_an_order_read_but_not_checked_is_checked_without_the_ai(book):
     assert book.get("ORD-1").checked.status == "clear"
 
 
+@pytest.mark.sqlite_file
 def test_a_place_left_from_a_deleted_order_book_is_not_used(database, folder, book, flow):
     flow.take(MESSAGE)
     fresh = database.with_name("other.db")
@@ -248,6 +251,7 @@ def test_a_closed_order_leaves_no_place_behind_and_later_calls_say_so(book, flow
     assert places(flow) == 0
 
 
+@pytest.mark.sqlite_file
 def test_the_flow_does_not_keep_the_customers_message(database, flow):
     flow.take(Message("2 bori cheeni gupt", SHARMA))
     flow._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -356,6 +360,7 @@ def test_asking_twice_is_noted_once_and_an_order_can_be_decided_meanwhile(book, 
         flow.ask_customer("ORD-1", "Still there?", "Asha")
 
 
+@pytest.mark.sqlite_file
 def test_an_unusable_flow_file_stops_with_a_reason(database, book):
     database.with_name("shop-flow.db").write_bytes(b"this is not a database at all" * 100)
     with pytest.raises(RecordsUnavailable):

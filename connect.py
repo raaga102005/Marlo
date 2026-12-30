@@ -5,25 +5,20 @@
     python connect.py run                leave this open: messages come in, invoices go to Tally
     python connect.py compare            where stock and balances in Tally differ from Marlo's
     python connect.py fill-test-company  put the made-up shop's customers and products into an empty Tally company
+
+It works for one shop: "kirana", or the one named in MARLO_SHOP.
 """
 
 import argparse
 import getpass
-import os
 import socket
 import sys
-from pathlib import Path
 
 from marlo import connector, settings, tally, whatsapp
 from marlo.records import RecordsUnavailable, ShopRecords
 from marlo.records.build import BadData, ensure
-from marlo.records.lookups import DATABASE
 
 PORT = 8787
-
-
-def database() -> Path:
-    return Path(os.environ.get("MARLO_DATABASE") or DATABASE)
 
 
 def setup(ask=input, ask_secret=getpass.getpass) -> str:
@@ -42,7 +37,7 @@ def setup(ask=input, ask_secret=getpass.getpass) -> str:
 
 def check() -> str:
     said = [f"Gemini     {'key found, not tried' if settings.get('GEMINI_API_KEY') else 'no key yet'}"]
-    service, books = whatsapp.from_settings(), tally.from_settings()
+    service, books = whatsapp.from_settings(settings.shop()), tally.from_settings(settings.shop())
     if service is None:
         said.append("WhatsApp   not set up: " + ", ".join(settings.missing(settings.WHATSAPP)))
     else:
@@ -54,25 +49,25 @@ def check() -> str:
         said.append("Tally      not set up: no company name")
     else:
         try:
-            with ShopRecords(database=database()) as shop:
+            with ShopRecords(settings.shop(), settings.database()) as shop:
                 missing = [name for names in books.missing(shop).values() for name in names]
             said.append(f"Tally      works, company “{books.company}”" + (
                 f". It does not have: {', '.join(missing)}. If they have other names in Tally, write those in "
-                f"data/kirana/{tally.NAMES}." if missing else ", and every name is there"))
+                f"{settings.shop_folder() / tally.NAMES}." if missing else ", and every name is there"))
         except (tally.TallyClosed, tally.TallyRefused) as e:
             said.append(f"Tally      {e}")
     return "\n".join(said)
 
 
 def the_tally() -> tally.Tally:
-    books = tally.from_settings()
+    books = tally.from_settings(settings.shop())
     if books is None:
         raise tally.TallyClosed("Tally is not set up yet. Run: python connect.py setup")
     return books
 
 
 def compare() -> str:
-    with ShopRecords(database=database()) as shop:
+    with ShopRecords(settings.shop(), settings.database()) as shop:
         found = the_tally().differences(shop)
     return "\n".join(found) or "Stock and balances are the same in Marlo and Tally."
 
@@ -81,20 +76,20 @@ def fill(company: str) -> str:
     books = the_tally()
     if company != books.company:
         raise tally.TallyRefused(f"Marlo is set up for “{books.company}”, not “{company}”. Nothing was changed.")
-    with ShopRecords(database=database()) as shop:
+    with ShopRecords(settings.shop(), settings.database()) as shop:
         return f"Created {books.fill(shop)} names in “{company}”."
 
 
 def run(port: int) -> str:
     import uvicorn
-    service, books = whatsapp.from_settings(), tally.from_settings()
+    service, books = whatsapp.from_settings(settings.shop()), tally.from_settings(settings.shop())
     try:
         listening = socket.create_server(("127.0.0.1", port))  # also makes sure that only one of these runs
     except OSError as e:
         raise RecordsUnavailable(f"Port {port} is taken. Is Marlo already running in another window? {e}") from e
     print(f"WhatsApp: {'connected' if service else 'not set up'}. Tally: "
           f"{f'company “{books.company}”' if books else 'not set up'}. Stop with Ctrl+C.")
-    app = connector.make_app(connector.from_settings(database(), service, books), settings.get("WHATSAPP_PHONE_ID"),
+    app = connector.make_app(connector.from_settings(settings.shop(), settings.database(), service, books), settings.get("WHATSAPP_PHONE_ID"),
                              settings.get("WHATSAPP_APP_SECRET"), settings.get("WHATSAPP_VERIFY_TOKEN"))
     uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False)).run(sockets=[listening])
     return "Stopped."
@@ -111,7 +106,7 @@ def main(arguments: list[str]) -> str:
     if o.command == "setup":
         return setup()
     settings.load()
-    ensure(database())
+    ensure(settings.database())
     if o.command == "check":
         return check()
     if o.command == "compare":

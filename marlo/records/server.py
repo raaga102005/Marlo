@@ -9,6 +9,7 @@ Accounts (balances and payments) are not here, because the Investigator has no b
 """
 
 import argparse
+import os
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
@@ -16,6 +17,7 @@ from typing import Any
 
 from mcp.server import MCPServer
 
+from . import store
 from .lookups import DATABASE, NotFound, Order, Product, RecordsUnavailable, ShopRecords
 from .sheets import FOLDER, SheetRecords
 
@@ -76,7 +78,7 @@ def make_server(look: Callable[[Callable[[Any], dict]], dict]) -> MCPServer:
     return server
 
 
-def sqlite_server(shop_id: str = "kirana", database: Path = DATABASE) -> MCPServer:
+def sqlite_server(shop_id: str = "kirana", database: store.Where = DATABASE) -> MCPServer:
     def look(question):
         with closing(ShopRecords(shop_id, database)) as shop:  # opened read-only, afresh for every question
             return question(shop)
@@ -93,7 +95,7 @@ def main() -> None:
     parser.add_argument("--shop", default="kirana")
     parser.add_argument("--where", type=Path, help="the database file, or the folder of spreadsheets")
     o = parser.parse_args()
-    make, usual = (sqlite_server, DATABASE) if o.kind == "sqlite" else (sheets_server, FOLDER)
+    make, usual = (sqlite_server, os.environ.get(store.ADDRESS) or DATABASE) if o.kind == "sqlite" else (sheets_server, FOLDER)
     make(o.shop, o.where or usual).run()
 
 

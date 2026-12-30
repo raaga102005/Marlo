@@ -16,7 +16,7 @@ Indian wholesalers. It is built in 12 blocks: see [the block plan](docs/build-bl
 | 9. Trust | Built: small orders can pass for customers the owner picks, and one mistake ends that. The AI runs are still to do |
 | 10. Connections | Built: a voice note becomes a draft invoice in Tally. Tested against stand-ins only, not yet with real WhatsApp, Tally or AI |
 | 11. Payment follow-up | Built: drafts reminders for late payments, and none leaves without a person. Not yet scored with the AI |
-| 12. Shops and logins | Not started |
+| 12. Shops and logins | Built: a login opens one shop only, and tests show it cannot read or change another's data. Not yet online |
 
 ## Block 1: Shop records
 
@@ -60,7 +60,7 @@ To run the tests: `pip install -r requirements-dev.txt`, then `python -m pytest`
 - An unknown id raises `NotFound`. Unreadable records raise `RecordsUnavailable`, so
   nothing downstream can mistake a failure for "in stock".
 - The lookups open the database read-only. Only the Order book (block 5) writes orders.
-- Every table has a `shop_id`, and every lookup stays inside one shop.
+- Every table has a `shop_id`, and every lookup stays inside one shop (see block 12).
 - Approved orders that are not delivered yet hold both stock and credit.
 
 ### Changing the shop
@@ -301,7 +301,6 @@ python order_book.py approve ORD-1 --check 1 --by Asha
 
 - An unknown phone number needs a customer before its order can be approved. New customers are added
   in `data/kirana/customers.csv`.
-- Names are chosen, not logged in. Real logins are block 12.
 - Invoices are drafts with a due date from the customer's credit days. They have no tax and no
   official invoice number, and nothing is sent.
 
@@ -319,7 +318,7 @@ pip install -r requirements.txt
 streamlit run approval_desk.py
 ```
 
-It opens in the browser and builds the made-up shop on first use. Choose your name at the top, then
+It opens in the browser and builds the made-up shop on first use. Choose your name at the top, or sign in (block 12), then
 press "Load the examples" to try it with 14 made-up messages. The examples use prepared answers and no
 AI. Adding a new message needs the Gemini key from block 3; without it, the order can be typed in.
 
@@ -356,8 +355,8 @@ be found out or decided, and the whole history.
 - An order book from block 5 is brought up to date by the build command, or by opening the desk.
 - Orders that came from `orders.csv` (LT-1101 to LT-1103 are undelivered) are changed in that file, not
   on the desk.
-- Everyone who can open the page can choose any name, so keep it on your own computer or network and
-  use made-up data until block 12 adds logins.
+- Started this way, anyone who can open the page can choose any name, so keep it on your own computer. With logins
+  (block 12), start `online.py` instead.
 
 ## Block 7: Order flow
 
@@ -538,7 +537,7 @@ least 210 calls. A model that runs out of calls gets no score.
 
 - Something has to look at the clock. The desk does while it is open in a browser. If it is closed, orders are
   saved when it is next opened, or by `python order_book.py release`. Never early, and always checked again.
-- "Owner" is the role in `staff.csv`. Names are chosen and not logged in until block 12, so this stops mistakes, not
+- "Owner" is the role in `staff.csv`. Without logins (block 12) names are only chosen, so this stops mistakes, not
   someone who means harm.
 - Twenty or even forty clean orders can still hide a real error rate of several percent. The desk always shows how
   many orders are behind a score.
@@ -700,3 +699,85 @@ Always being friendly gets 3 of 8. The run with `ai` is still to be done and tak
 - Reminders are written in simple Hindi in Latin letters. For another language, change the words before approving.
 - What a customer answers is written down by a person. A message that is not an order can be moved to "Payments" with one button.
 - The three days are `REST` in `marlo/payments.py`. There is no setting for it on the desk.
+
+## Block 12: Shops and logins
+
+Several shops in one Marlo. A person signs in, and sees the one shop their login is for.
+
+### Try it with two shops
+
+`data/masala` is a second made-up shop, a spice wholesaler. Some of its customer and product ids are the same as the first
+shop's on purpose.
+
+```
+python -m marlo.shops load data/kirana
+python -m marlo.shops load data/masala
+python -m marlo.shops add-login asha --shop kirana --name "Asha Agrawal"
+python -m marlo.shops add-login farida --shop masala --name "Farida Bano"
+streamlit run online.py
+```
+
+`python -m marlo.shops --help` lists the rest: a new password, switching a login off, and who can sign in where. With one shop
+and no logins, `streamlit run approval_desk.py` works as before, with a name to choose.
+
+### How shops are kept apart
+
+1. The shop comes from the login. Nothing in the page, the address or a customer's message can name another one.
+2. Every lookup and every save in Marlo names its shop.
+3. On PostgreSQL the database checks it again. Each statement carries its shop, and the database hides every other shop's rows.
+   A statement without a shop finds nothing. SQLite has no such second check, so use PostgreSQL for more than one real shop.
+
+The files with half-finished orders, voice notes and photos are kept per shop too.
+
+### Rules it keeps
+
+- A password has at least 10 characters. Only a scrambled form is stored, from which it cannot be read back.
+- After five wrong passwords for a login, it waits five minutes. The page says the same whether the name or the password was wrong.
+- A sign-in lasts 12 hours. A new password or switching the login off ends it at once, on every device. So does removing the
+  person from `staff.csv`.
+- The login is checked again before every step on the desk, not only when the page opens.
+- What a person does is saved under the name of their login. They cannot choose another.
+- Passwords are accepted only over https, or on the same computer.
+- WhatsApp, Tally and the other keys of a computer serve one shop, `kirana`, unless `MARLO_SHOP` in the keys file names another.
+
+### On PostgreSQL
+
+Do this once, with the administrator's address of an empty database:
+
+```
+export MARLO_ADMIN_DATABASE="postgresql://..."
+python -m marlo.shops set-up
+python -m marlo.shops load data/kirana
+```
+
+In PowerShell the first line is `$env:MARLO_ADMIN_DATABASE = "postgresql://..."`. `set-up` makes the tables, the rules and a
+user of Marlo's own that cannot get around them. It saves that user's address as `MARLO_DATABASE` in `~/.marlo/keys.env`,
+and from then on every command uses PostgreSQL. Take that line out to go back to the SQLite file. The administrator's address
+is needed only for `set-up` and `load`: never give it to the running desk.
+
+### What putting it online needs
+
+- A PostgreSQL database. Tested with version 16 on one computer, not with a hosting company's.
+- A computer that stays on, gives an https address, passes on websockets, and keeps its disk between restarts. The disk holds
+  the voice notes, the photos and the place of each waiting order (`data/online`, or the folder in `MARLO_FILES`). Run one copy.
+- `MARLO_DATABASE` in the host's secret settings, and `streamlit run online.py` as the start command.
+
+### Test it
+
+`tests/test_shops.py` has two shops with the same ids do everything a desk can do, and checks that neither sees or changes
+anything of the other's. To run every test on PostgreSQL too, use one that holds nothing else, because tests make and drop databases:
+
+```
+MARLO_TEST_POSTGRES="postgresql://admin@localhost:5432/postgres" python -m pytest
+```
+
+30 December 2026: all tests pass on SQLite and on PostgreSQL 16. Each skips the few that are about the other.
+
+### Not here yet
+
+- **It has not been online.** Expect small repairs on the first real host.
+- The database's rules protect against a mistake in Marlo's code. They do not protect against someone who has Marlo's own
+  database address, because Marlo itself says which shop it is asking for. Keep that address secret.
+- Logins are made from the command line. There is no page for it, no "forgot my password" email and no code by phone.
+- A desk page asks the database about 200 questions, so keep the database in the same region as the desk.
+- An order that passes by itself after its wait does so only while someone of that shop has the desk open, or `connect.py` runs.

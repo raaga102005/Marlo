@@ -281,11 +281,12 @@ class Tally:
         return found
 
 
-def from_settings() -> Tally | None:
-    """None until someone has named the company."""
-    if settings.missing(settings.TALLY):
+def from_settings(shop_id: str) -> Tally | None:
+    """None until someone has named the company, and for every shop but the one whose company it is."""
+    if not settings.ready(settings.TALLY, shop_id):
         return None
-    return Tally(settings.get("MARLO_TALLY_COMPANY"), settings.get("MARLO_TALLY_URL") or URL, load_names(),
+    return Tally(settings.get("MARLO_TALLY_COMPANY"), settings.get("MARLO_TALLY_URL") or URL,
+                 load_names(settings.shop_folder(), shop_id),
                  settings.get("MARLO_TALLY_SALES") or "Sales", settings.get("MARLO_TALLY_VOUCHER") or "Sales",
                  settings.get("MARLO_TALLY_FIRST_OF_MONTH").lower() in ("1", "yes"))
 

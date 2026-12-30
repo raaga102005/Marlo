@@ -1,0 +1,4 @@
+﻿shop_id,customer_id,name,contact,phone,area,credit_limit_rupees,credit_days
+masala,sharma-kirana,Sharma Kirana Store,Rakesh Sharma,+91 00000 00001,Vijay Nagar,25000,10
+masala,hotel-shipra,Hotel Shipra,Neha Patidar,+91 00000 00201,Freeganj,40000,15
+masala,tiwari-namkeen,Tiwari Namkeen,Om Tiwari,+91 00000 00202,Dewas Road,30000,7

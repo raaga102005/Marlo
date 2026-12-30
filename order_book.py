@@ -16,6 +16,7 @@ import os
 import sys
 
 from check_message import show
+from marlo import settings
 from marlo.checker import rupees
 from marlo.desk import order_words
 from marlo.flow import Busy, OrderFlow
@@ -67,10 +68,11 @@ def main(arguments: list[str]) -> str:
         command.add_argument("--reason", required=command is reject)
     approve.add_argument("--check", type=int, required=True)
     o = parser.parse_args(arguments)
-    with OrderBook() as book:
+    settings.load()
+    with OrderBook(settings.shop(), settings.database()) as book:
         if o.command == "add":
             with OrderFlow(book, model=os.environ.get("MARLO_MODEL") or DEFAULT_MODEL,
-                           investigator=make_investigator()) as flow:
+                           investigator=make_investigator(database=book.database, shop_id=book.shop_id)) as flow:
                 return describe(flow.take(Message(o.text, o.sender)), book)
         if o.command == "release":
             with OrderFlow(book) as flow:

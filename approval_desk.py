@@ -1,15 +1,18 @@
 """Block 6, the Approval desk: the screen where a person approves, changes or rejects each order.
 
-    streamlit run approval_desk.py
+    streamlit run approval_desk.py      the one shop on this computer, without logins
+    streamlit run online.py             with a sign-in page, for one shop or many (block 12)
 
 Every button only asks the Order flow (block 7) or the Order book (block 5), which checks again and
 does the saving.
 A button carries the check number that was on the screen when it was drawn, never a newer one, so
 nobody can approve something they have not seen.
+
+Which shop it is comes from whoever is signed in, and `open_book` looks that up again before every single step.
 """
 
 import os
-import sqlite3
+from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -17,7 +20,7 @@ from threading import Lock
 
 import streamlit as st
 
-from marlo import desk, practice, reader, settings, whatsapp
+from marlo import desk, online, practice, reader, settings, whatsapp
 from marlo.bench.cases import BadCases
 from marlo.bench.scoring import CAUGHT, CORRECT, MISSED
 from marlo.checker import rupees
@@ -26,13 +29,13 @@ from marlo.flow import Busy, OrderFlow
 from marlo.followup import FIRM, GENTLE, WAIT, make_follow_up, write_reminder
 from marlo.investigator import make_investigator
 from marlo.forms import ASK, DECIDE, NOTE, PHOTO, Draft, DraftLine, Media, Message, NotSetUp
+from marlo.logins import SHORTEST, Login, Logins, WrongLogin
 from marlo.media import ENDINGS, LARGEST, keep, type_of
 from marlo.orderbook import AlreadyDecided, CannotApprove, Changed, Decision, Entry, OrderBook, WrongStep
 from marlo.payments import (APPROVED, BROKEN, DISPUTED, DRAFT, LONGEST_PAUSE, METHODS, NOTED, OPEN, PAUSED, PROMISED, SAYS_PAID,
                             SENDING, Account, newest_payment)
-from marlo.records import NotFound, RecordsUnavailable
+from marlo.records import NotFound, RecordsUnavailable, store
 from marlo.records.build import BadData, ensure
-from marlo.records.lookups import DATABASE
 from marlo.trust import ASK_WHEN_RISKY, HIGHEST, LEVELS, Settings
 
 state = st.session_state
@@ -41,8 +44,38 @@ VIEWS = {"decide": "To decide", "deliver": "To deliver", "closed": "Closed", "ad
 MOST_SHOWN = 100
 
 
-def database() -> Path:
-    return Path(os.environ.get("MARLO_DATABASE") or DATABASE)
+class SignedOut(RecordsUnavailable):
+    """Whoever pressed the button is not signed in any more, or someone else is now."""
+
+    def __init__(self):
+        super().__init__("You are no longer signed in, so nothing was done.")
+
+
+@dataclass(frozen=True)
+class Here:
+    """Whose desk this is."""
+    shop_id: str
+    login: Login | None  # None: the one shop on this computer, and people pick their name from a list
+
+    @property
+    def key(self) -> str:
+        return f"{self.shop_id} {self.login.username if self.login else ''}"
+
+
+def who_is_here() -> Here | None:
+    with Logins(settings.database()) as door:
+        if door.needed():
+            login = door.who(online.session_token())
+            return login and Here(login.shop_id, login)
+    return Here(settings.shop(), None)
+
+
+def open_book() -> OrderBook:
+    """The Order book of the shop on the screen, if the person who opened the page is still signed in to it."""
+    here = who_is_here()
+    if here is None or here.key != state.get("here"):
+        raise SignedOut()
+    return OrderBook(here.shop_id, settings.database())
 
 
 @st.cache_resource
@@ -50,16 +83,16 @@ def one_at_a_time() -> Lock:
     return Lock()
 
 
-def make_ready(path: Path) -> None:
+def make_ready(path: store.Where) -> None:
     """Build the shop on first use, and bring an older one up to date."""
     with one_at_a_time():
         ensure(path)
 
 
 @st.cache_resource(show_spinner="Finishing what Marlo was doing when it stopped")
-def catch_up(path: Path) -> None:
-    """Once after every start."""
-    with OrderBook(database=path) as book, a_flow(book) as flow:
+def catch_up(shop_id: str, path: store.Where) -> None:
+    """Once for every shop after every start."""
+    with OrderBook(shop_id, path) as book, a_flow(book) as flow:
         flow.catch_up()
 
 
@@ -95,9 +128,13 @@ def release(book: OrderBook) -> bool:
 @st.fragment(run_every=60)
 def watch_the_clock() -> None:
     """Looks once a minute while the page is open. The rest of the page is redrawn only if something was saved."""
-    with OrderBook(database=database()) as book:
-        if release(book) or not state.get("order") and state.get("orders_seen") != book.count():
-            st.rerun()  # the second: a message came in by WhatsApp while the list was on the screen
+    try:
+        with open_book() as book:
+            changed = release(book) or not state.get("order") and state.get("orders_seen") != book.count()
+    except SignedOut:
+        changed = True
+    if changed:
+        st.rerun()  # `count`: a message came in by WhatsApp while the list was on the screen
 
 
 def open_order(order_id: str | None) -> None:
@@ -115,7 +152,7 @@ def open_payer(customer_id: str | None) -> None:
 def ask_book(do, done) -> None:
     """Ask the Order book for something, and tell the person what came of it. `done` makes the message."""
     try:
-        with OrderBook(database=database()) as book:
+        with open_book() as book:
             answer = do(book)
     except Changed as e:
         say("warning", f"{e} Look at it again before you decide.")
@@ -140,8 +177,8 @@ def send_question(order_id: str, check_number: int, by: str) -> None:
         entry = book.get(order_id)
         if entry.status != "waiting" or entry.check_number != check_number or entry.question:
             raise Changed(f"Someone has changed {order_id} since you opened it. Nothing was sent.", entry)
-        with whatsapp.Inbox(book.database) as inbox:
-            sent_as = whatsapp.send_question(whatsapp.from_settings(), inbox, entry.message.sender, question)
+        with whatsapp.Inbox(book.database, book.shop_id) as inbox:
+            sent_as = whatsapp.send_question(whatsapp.from_settings(book.shop_id), inbox, entry.message.sender, question)
         with a_flow(book) as flow:
             return flow.ask_customer(order_id, question, by, check_number, sent_as)
     ask_book(send, lambda entry: f"Sent on WhatsApp. {order_id} now waits for the customer.")
@@ -149,11 +186,14 @@ def send_question(order_id: str, check_number: int, by: str) -> None:
 
 def new_order_from_reply(order_id: str) -> None:
     """The customer's message was no answer but an order of its own."""
-    with OrderBook(database=database()) as book:
-        entry = book.get(order_id)
-        hand_over(book, lambda flow: flow.take(Message(
-            "" if entry.reply_media else entry.reply or "", entry.message.sender, entry.reply_media),
-            f"reply to {order_id}, {entry.check_number}, {entry.reply}"))
+    try:
+        with open_book() as book:
+            entry = book.get(order_id)
+            hand_over(book, lambda flow: flow.take(Message(
+                "" if entry.reply_media else entry.reply or "", entry.message.sender, entry.reply_media),
+                f"reply to {order_id}, {entry.check_number}, {entry.reply}"))
+    except (NotFound, RecordsUnavailable) as e:
+        say("error", str(e))
 
 
 def tally_again(order_id: str, by: str) -> None:
@@ -237,8 +277,8 @@ def reminder_not_sent(draft_id: int, by: str) -> None:
 
 def send_reminder(draft_id: int, by: str) -> None:
     def send(book: OrderBook):
-        with whatsapp.Inbox(book.database) as inbox:
-            return whatsapp.send_reminder(whatsapp.from_settings(), inbox, book, draft_id, by)
+        with whatsapp.Inbox(book.database, book.shop_id) as inbox:
+            return whatsapp.send_reminder(whatsapp.from_settings(book.shop_id), inbox, book, draft_id, by)
     ask_book(send, lambda _: "Sent on WhatsApp.")
 
 
@@ -299,7 +339,7 @@ def change_settings(by: str) -> None:
 
 def show_example_report() -> None:
     try:
-        with OrderBook(database=database()) as book:
+        with open_book() as book:
             practice.practise(book, None, practice.PREPARED)
     except (BadCases, RecordsUnavailable) as e:
         say("error", str(e))
@@ -581,7 +621,7 @@ def decide(entry: Entry, book: OrderBook, by: str | None) -> None:
             st.text_area("What do you ask? Marlo wrote this for you" if drafted else "What do you ask?",
                          key=f"ask {id_}", value=drafted or "", placeholder="Which dal do you want, toor or chana?")
             with st.container(horizontal=True):
-                if (entry.source or "").startswith(whatsapp.SOURCE) and not settings.missing(settings.WHATSAPP):
+                if (entry.source or "").startswith(whatsapp.SOURCE) and settings.ready(settings.WHATSAPP, book.shop_id):
                     st.button("Send it on WhatsApp", type="primary", key=f"send {id_}", on_click=send_question,
                               disabled=not by, args=(id_, entry.check_number, by))
                 st.button("I asked, wait for the answer", key=f"ask button {id_}", on_click=asked, disabled=not by,
@@ -645,7 +685,7 @@ def order_page(entry: Entry, book: OrderBook, by: str | None) -> None:
         if entry.status == "cancelled":
             if tally and tally.action == "tally_sent":
                 st.warning("Its draft invoice is still in Tally. Delete it there.")
-        elif tally or not settings.missing(settings.TALLY):
+        elif tally or settings.ready(settings.TALLY, book.shop_id):
             st.caption(plain(desk.tally_line(tally)))
             if tally and tally.action == "tally_refused":
                 st.button("Try Tally again", key=f"tally {entry.order_id}", disabled=not by, on_click=tally_again,
@@ -728,7 +768,8 @@ def practice_report(book: OrderBook, by: str | None, accepted: int | None) -> No
         st.markdown("Marlo reads the shop's past messages, and its answers are compared with the orders the shop "
                     "recorded. Nothing is ordered or sent.")
         st.caption("To make one with the AI, run: python -m marlo.practice")
-        st.button("Show an example, without AI", key="example report", on_click=show_example_report)
+        if book.shop_id == settings.SHOP:  # the example is about the made-up shop
+            st.button("Show an example, without AI", key="example report", on_click=show_example_report)
         return
     st.caption(plain(f"Report {report.report_id}, {report.at:%d %b %Y, %H:%M}. {len(report.rows)} past messages, read "
                      f"by: {report.read_by}"))
@@ -858,7 +899,7 @@ def reminder_box(a: Account, book: OrderBook, by: str | None) -> None:
             st.text(r.text)
             with st.container(horizontal=True):
                 with whatsapp.Inbox(book.database, book.shop_id) as inbox:
-                    by_marlo = not settings.missing(settings.WHATSAPP) and inbox.may_write(whatsapp.number(a.customer.phone))
+                    by_marlo = settings.ready(settings.WHATSAPP, book.shop_id) and inbox.may_write(whatsapp.number(a.customer.phone))
                 if by_marlo:
                     st.button("Send it on WhatsApp", type="primary", key="send reminder", disabled=not by,
                               on_click=send_reminder, args=(r.draft_id, by))
@@ -984,17 +1025,62 @@ def payments_page(accounts: list[Account], book: OrderBook) -> None:
         st.rerun()
 
 
-def page(book: OrderBook) -> None:
+def sign_out() -> None:
+    with Logins(settings.database()) as door:
+        door.sign_out(online.session_token() or "")
+
+
+def change_password(username: str) -> None:
+    old, new, again = (state.get(f"password {n}") or "" for n in ("old", "new", "again"))
+    if new != again:
+        return say("error", "The two new passwords are not the same.")
+    try:
+        with Logins(settings.database()) as door:
+            login = door.who(online.session_token())
+            if login is None or login.username != username:
+                raise SignedOut()
+            door.change_password(username, old, new)
+    except (WrongLogin, ValueError, RecordsUnavailable) as e:
+        say("error", str(e))
+
+
+def me(login: Login) -> None:
+    with st.popover(login.name, icon=":material/person:"):
+        st.markdown(plain(f"{login.name}, {login.role}"))
+        st.caption(plain(login.shop_name))
+        st.button("Sign out", key="sign out", on_click=sign_out)
+        with st.form("password", border=False):
+            st.markdown("**Change your password**")
+            st.text_input("The one you have now", type="password", key="password old")
+            st.text_input(f"The new one, at least {SHORTEST} characters", type="password", key="password new")
+            st.text_input("The new one again", type="password", key="password again")
+            st.form_submit_button("Change it and sign in again", on_click=change_password, args=(login.username,))
+
+
+def signed_out_page() -> None:
+    st.title("Approval desk", anchor=False)
+    st.info("You are signed out.")
+    st.html(f'<a href="{online.SIGN_IN}" target="_self">Sign in</a>')
+    st.caption("If that page is not there, Marlo was started without it. Start it with: streamlit run online.py")
+
+
+def page(book: OrderBook, login: Login | None) -> None:
     left, right = st.columns([3, 2], vertical_alignment="bottom")
     left.title("Approval desk", anchor=False)
-    staff = {p.name: f"{p.name} ({p.role})" for p in book.shop.list_staff()}
-    by = right.selectbox("You are", list(staff), index=None, format_func=staff.get, key="you",
-                         bind="query-params", placeholder="Choose your name")
+    if login:
+        left.caption(plain(login.shop_name))
+        by = login.name
+        with right:
+            me(login)
+    else:
+        staff = {p.name: f"{p.name} ({p.role})" for p in book.shop.list_staff()}
+        by = right.selectbox("You are", list(staff), index=None, format_func=staff.get, key="you",
+                             bind="query-params", placeholder="Choose your name")
 
     release(book)
     everything = book.entries()
     state.orders_seen = len(everything)
-    with whatsapp.Inbox(book.database) as inbox:
+    with whatsapp.Inbox(book.database, book.shop_id) as inbox:
         if stuck := inbox.stuck():
             st.warning(f"{stuck} WhatsApp message{'s have' if stuck > 1 else ' has'} arrived but could not be handled "
                        "yet. The window with “python connect.py run” says why.")
@@ -1025,6 +1111,8 @@ def page(book: OrderBook) -> None:
     elif everything:
         st.info({"decide": "Nothing is waiting for a decision.", "deliver": "Nothing is waiting to be delivered.",
                  "closed": "No order has been closed yet."}[view])
+    elif book.shop_id != settings.SHOP:
+        st.info("No messages yet. Add the first one.")
     else:
         st.info("No messages yet. Add one, or try the desk with made-up examples. The examples need no AI.")
         if st.button("Load the examples", type="primary"):
@@ -1032,13 +1120,24 @@ def page(book: OrderBook) -> None:
             st.rerun()
 
 
+def main() -> None:
+    make_ready(settings.database())
+    here = who_is_here()
+    if here is None:
+        state.clear()
+        return signed_out_page()
+    if state.get("here", here.key) != here.key:
+        state.clear()  # someone else signed in: nothing of the person before may stay on the screen
+    state.here = here.key
+    catch_up(here.shop_id, settings.database())
+    with open_book() as book:
+        page(book, here.login)
+    watch_the_clock()
+
+
 settings.load()
 st.set_page_config("Marlo", page_icon=":material/inventory_2:", layout="centered")
 try:
-    make_ready(database())
-    catch_up(database())
-    with OrderBook(database=database()) as the_book:
-        page(the_book)
-    watch_the_clock()
-except (RecordsUnavailable, BadData, sqlite3.Error) as error:
+    main()
+except (RecordsUnavailable, BadData, *store.Errors) as error:
     st.error(plain(f"The shop's records cannot be read, so nothing can be decided now. {error}"))

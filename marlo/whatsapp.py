@@ -8,11 +8,9 @@ import hashlib
 import hmac
 import json
 import re
-import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
@@ -22,7 +20,7 @@ from marlo import settings
 from marlo.forms import NotSetUp
 from marlo.media import LARGEST
 from marlo.people import INDIA
-from marlo.records import RecordsUnavailable
+from marlo.records import RecordsUnavailable, store
 
 if TYPE_CHECKING:
     from marlo.orderbook import OrderBook
@@ -114,9 +112,9 @@ class WhatsApp:
             raise WhatsAppFailed("WhatsApp did not confirm the message. Look in WhatsApp whether it went out.", True) from e
 
 
-def from_settings() -> WhatsApp | None:
-    """None until someone has set it up."""
-    if settings.missing(settings.WHATSAPP):
+def from_settings(shop_id: str) -> WhatsApp | None:
+    """None until someone has set it up, and for every shop but the one whose number it is."""
+    if not settings.ready(settings.WHATSAPP, shop_id):
         return None
     return WhatsApp(settings.get("WHATSAPP_TOKEN"), settings.get("WHATSAPP_PHONE_ID"))
 
@@ -144,13 +142,12 @@ def _time(seconds) -> datetime | None:
 class Inbox:
     """Everything WhatsApp sent. Its own small table, apart from the Order book."""
 
-    def __init__(self, database: Path, shop_id: str = "kirana",
+    def __init__(self, database: store.Where, shop_id: str,
                  now: Callable[[], datetime] = lambda: datetime.now(INDIA)):
         self.shop_id, self._now = shop_id, now
         try:
-            self._db = sqlite3.connect(f"{Path(database).resolve().as_uri()}?mode=rw", uri=True, isolation_level=None,
-                                       timeout=15)
-        except sqlite3.Error as e:
+            self._db = store.connect(database, shop_id, write=True, timeout=15)
+        except store.Errors as e:
             raise RecordsUnavailable(str(e)) from e
 
     def __enter__(self) -> "Inbox":
@@ -162,7 +159,7 @@ class Inbox:
     def _do(self, sql: str, **values) -> list[tuple]:
         try:
             return self._db.execute(sql, {"shop": self.shop_id, **values}).fetchall()
-        except sqlite3.Error as e:
+        except store.Errors as e:
             raise RecordsUnavailable(f"The inbox cannot be used: {e}") from e
 
     def _keep(self, source: str, body: dict, sender: str | None = None, sent_at: datetime | None = None) -> None:
@@ -188,7 +185,7 @@ class Inbox:
     def new(self) -> list[Incoming]:
         """What nobody has dealt with yet, oldest first."""
         return [Incoming(source, datetime.fromisoformat(at), sender, json.loads(body)) for source, at, sender, body in
-                self._do("SELECT source, received_at, sender, body FROM inbox WHERE shop_id = :shop AND NOT done "
+                self._do("SELECT source, received_at, sender, body FROM inbox WHERE shop_id = :shop AND done = 0 "
                          "ORDER BY rowid")]
 
     def done(self, source: str) -> None:

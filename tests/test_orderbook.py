@@ -137,6 +137,7 @@ def test_messages_arriving_at_once_get_their_own_numbers(book, database):
     assert sorted(e.order_id for e in done) == [f"ORD-{n}" for n in range(1, 9)]
 
 
+@pytest.mark.sqlite_file
 @pytest.mark.parametrize("table", ["orders", "order_items", "invoices"])
 def test_a_failure_halfway_saves_nothing(book, database, table):
     entry, before = new(book, ("cheeni", 2, "bori")), saved(database)
@@ -309,6 +310,7 @@ def test_an_ai_failure_keeps_the_message_for_a_person_to_type_in(book):
     assert not book.approve(entry.order_id, typed.check_number, "Asha").already_done
 
 
+@pytest.mark.sqlite_file
 def test_history_has_the_model_and_cost_and_cannot_be_altered(book, database):
     entry = new(book, ("cheeni", 2, "bori"))
     read = book.history(entry.order_id)[1]
@@ -329,6 +331,8 @@ def test_unknown_numbers_and_other_shops_find_nothing(book):
 
 # Rebuilding the shop from its CSV files
 
+
+@pytest.mark.sqlite_file
 def test_rebuilding_keeps_the_order_book(book, folder, database):
     entry = new(book, ("cheeni", 2, "bori"))
     waiting = new(book, ("dal", 5, "kg"))
@@ -357,6 +361,7 @@ def test_a_payment_for_a_saved_order_can_come_from_the_csv(book, folder, databas
     assert book.shop.payment_history("sharma-kirana").payments[0].order_id == "ORD-1"
 
 
+@pytest.mark.sqlite_file
 def test_a_rebuild_that_would_break_a_saved_order_is_refused(book, folder, database):
     book.approve(new(book, ("cheeni", 2, "bori")).order_id, 1, "Asha")
     before = database.read_bytes()
@@ -371,6 +376,7 @@ def test_a_rebuild_that_would_break_a_saved_order_is_refused(book, folder, datab
     assert database.read_bytes() == before
 
 
+@pytest.mark.sqlite_file
 def test_databases_that_are_not_ours_to_replace(folder, tmp_path):
     odd = tmp_path / "odd.db"
     odd.write_bytes(b"not a database, but maybe somebody's orders")
@@ -412,7 +418,7 @@ def test_the_open_messages_leave_the_shop_adding_up(book, database):
 # The command line
 
 def test_the_commands(book, database, monkeypatch):
-    monkeypatch.setattr(order_book, "OrderBook", lambda: OrderBook(database=database))
+    monkeypatch.setenv("MARLO_DATABASE", str(database))
     assert "empty" in order_book.main(["list"])
     new(book, ("cheeni", 2, "bori"), text="2 bori cheeni")
     assert "clear" in order_book.main(["list"])
@@ -497,6 +503,7 @@ def test_delivered_and_cancelled_at_once_ends_as_one_of_them(book, database):
     assert len(book.history(entry.order_id)) == 5
 
 
+@pytest.mark.sqlite_file
 def test_a_half_saved_delivery_is_not_saved(book, database):
     entry = approved(book)
     before = holds(book)
@@ -537,6 +544,7 @@ def test_a_rebuild_keeps_deliveries_until_the_stock_is_counted_again(book, folde
     assert book.get(entry.order_id).status == "delivered"
 
 
+@pytest.mark.sqlite_file
 def test_an_order_book_from_block_5_is_upgraded_with_every_row(folder, tmp_path):
     old, now = tmp_path / "old.db", build(folder, tmp_path / "now.db")
     with OrderBook(database=now, now=Clock()) as b:

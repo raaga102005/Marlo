@@ -3,17 +3,20 @@
     python -m marlo.records.build
 
 The CSV files are the ones to edit. The shop's records are replaced from them each time,
-and nothing is replaced if any row is wrong. Orders in the Order book (block 5) are kept.
+and nothing is replaced if any row is wrong. Orders in the Order book (block 5) are kept, and so
+is every other shop in the same database (block 12).
 """
 
 import csv
 import os
+import re
 import sqlite3
 from contextlib import closing
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from . import store
 from .lookups import DATABASE, DESK
 
 SHOP_FOLDER = DATABASE.with_name("kirana")
@@ -51,7 +54,9 @@ CONVERT = {
 }
 
 
-def _load(db: sqlite3.Connection, table: str, path: Path) -> None:
+def read_rows(table: str, path: Path) -> list[tuple[str, dict]]:
+    """The rows of one file, ready for the database, each with where it stands in the file."""
+    rows = []
     # utf-8-sig: Excel only shows Hindi correctly when the file has this marker.
     with open(path, encoding="utf-8-sig", newline="") as f:
         for number, row in enumerate(csv.DictReader(f), start=2):
@@ -60,15 +65,34 @@ def _load(db: sqlite3.Connection, table: str, path: Path) -> None:
                 for column, text in row.items():
                     name, convert = CONVERT.get(column, (column, str))
                     text = text.strip()
+                    if not re.fullmatch(r"[a-z_]+", name):
+                        raise ValueError(f"{column!r} is not a column")
                     values[name] = convert(text) if text else None
-                columns = ", ".join(values)
-                marks = ", ".join("?" * len(values))
-                db.execute(f"INSERT INTO {table} ({columns}) VALUES ({marks})", list(values.values()))
-            except (ValueError, InvalidOperation, AttributeError, TypeError, sqlite3.Error) as e:
+            except (ValueError, InvalidOperation, AttributeError, TypeError) as e:
                 raise BadData(f"{path.name} row {number}: {e}") from e
+            rows.append((f"{path.name} row {number}", values))
+    return rows
 
 
-def _check(db: sqlite3.Connection) -> None:
+def shops_in(folder: Path) -> list[str]:
+    """The shops that a folder is about. Their ids become part of file names, so only plain ones are taken."""
+    found = [values.get("shop_id") or "" for _, values in read_rows("shops", folder / "shops.csv")]
+    for shop_id in found:
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,40}", shop_id):
+            raise BadData(f"shops.csv: {shop_id!r} cannot be a shop_id. Use small letters, digits and hyphens.")
+    return found
+
+
+def _load(db: sqlite3.Connection, table: str, path: Path) -> None:
+    for where, values in read_rows(table, path):
+        try:
+            db.execute(f"INSERT INTO {table} ({', '.join(values)}) VALUES ({', '.join('?' * len(values))})",
+                       list(values.values()))
+        except sqlite3.Error as e:
+            raise BadData(f"{where}: {e}") from e
+
+
+def check(db) -> None:
     """Mistakes that the table rules cannot catch."""
     problems = [
         f"{p}: no price for its own base unit ({u}) with size 1"
@@ -98,7 +122,7 @@ def _has_book(database: Path) -> bool:
             version = db.execute("PRAGMA user_version").fetchone()[0]
     except sqlite3.Error as e:
         raise BadData(f"{database} cannot be read, and may hold saved orders. Move it away first: {e}") from e
-    if version not in (0, 1, 2, 3, 4, 5):
+    if version not in range(store.VERSION + 1):
         raise BadData(f"{database} was made by a newer Marlo")
     return version > 0
 
@@ -109,7 +133,8 @@ def _copy_booked(draft: sqlite3.Connection, database: Path) -> None:
     draft.execute("ATTACH ? AS live", [str(database)])
     for table in ("orders", "order_items"):
         try:
-            draft.execute(f"INSERT INTO main.{table} SELECT * FROM live.{table} WHERE {BOOKED.format('live.')}")
+            draft.execute(f"INSERT INTO main.{table} SELECT * FROM live.{table} WHERE {BOOKED.format('live.')} "
+                          "AND shop_id IN (SELECT shop_id FROM main.shops)")
         except sqlite3.IntegrityError as e:
             raise BadData("A saved order needs a customer, product or unit that is no longer in the CSV files. "
                           f"Put it back: {e}") from e
@@ -147,7 +172,10 @@ def _upgrade(database: Path) -> None:
             if version < 5:
                 for name in ("payment_events", "payment_events_never_change", "payment_events_never_go"):
                     db.execute(tables[name])
-                db.execute("PRAGMA user_version = 5")
+            if version < 6:
+                for name in ("logins", "sessions"):
+                    db.execute(tables[name])
+                db.execute("PRAGMA user_version = 6")
             db.execute("COMMIT")
         except sqlite3.Error as e:
             if db.in_transaction:
@@ -156,7 +184,8 @@ def _upgrade(database: Path) -> None:
 
 
 def _swap(draft: Path, database: Path) -> None:
-    """Replace the shop's records inside the live database, all at once, and leave the Order book alone."""
+    """Replace the shop's records inside the live database, all at once. The Order book and other shops stay."""
+    ours = "shop_id IN (SELECT shop_id FROM new.shops)"
     with closing(sqlite3.connect(database, isolation_level=None)) as db:
         db.execute("PRAGMA foreign_keys = ON")
         db.execute("ATTACH ? AS new", [str(draft)])
@@ -164,21 +193,21 @@ def _swap(draft: Path, database: Path) -> None:
             db.execute("BEGIN IMMEDIATE")
             db.execute("PRAGMA defer_foreign_keys = ON")
             # A product with a new count: the count already includes what was delivered.
-            db.execute("DELETE FROM main.deliveries WHERE NOT EXISTS (SELECT 1 FROM new.products n "
+            db.execute(f"DELETE FROM main.deliveries WHERE {ours} AND NOT EXISTS (SELECT 1 FROM new.products n "
                        "JOIN main.products m USING (shop_id, product_id) WHERE n.stock_milli = m.stock_milli "
                        "AND n.shop_id = deliveries.shop_id AND n.product_id = deliveries.product_id)")
             for table in TABLES:
-                own = f"WHERE NOT {BOOKED.format('main.')}" if table in ("orders", "order_items") else ""
+                own = f"AND NOT {BOOKED.format('main.')}" if table in ("orders", "order_items") else ""
                 if table == "payments":  # those recorded on the desk stay, and are not counted again from the CSV
-                    db.execute(f"DELETE FROM main.payments WHERE payment_id NOT LIKE '{DESK}%'")
-                    own = ("n WHERE NOT EXISTS (SELECT 1 FROM main.payments m WHERE (m.shop_id, m.customer_id, m.paid_on, "
+                    db.execute(f"DELETE FROM main.payments WHERE {ours} AND payment_id NOT LIKE '{DESK}%'")
+                    own = ("AND NOT EXISTS (SELECT 1 FROM main.payments m WHERE (m.shop_id, m.customer_id, m.paid_on, "
                            "m.amount_paise) = (n.shop_id, n.customer_id, n.paid_on, n.amount_paise))")
                 else:
-                    db.execute(f"DELETE FROM main.{table} {own}")
-                db.execute(f"INSERT INTO main.{table} SELECT * FROM new.{table} {own} ORDER BY rowid")
+                    db.execute(f"DELETE FROM main.{table} WHERE {ours} {own}")
+                db.execute(f"INSERT INTO main.{table} SELECT * FROM new.{table} n WHERE true {own} ORDER BY rowid")
             # Saved orders are newer than the CSV's, and lookups use row order within a day.
             db.execute(f"UPDATE main.orders SET rowid = rowid + (SELECT max(rowid) FROM main.orders) "
-                       f"WHERE {BOOKED.format('main.')}")
+                       f"WHERE {ours} AND {BOOKED.format('main.')}")
             db.execute("COMMIT")
         except sqlite3.Error as e:
             if db.in_transaction:
@@ -188,6 +217,7 @@ def _swap(draft: Path, database: Path) -> None:
 
 def build(folder: Path = SHOP_FOLDER, database: Path = DATABASE) -> Path:
     folder, database = Path(folder), Path(database)
+    shops_in(folder)
     keep = _has_book(database)
     draft = database.with_suffix(".draft")
     draft.unlink(missing_ok=True)
@@ -199,7 +229,7 @@ def build(folder: Path = SHOP_FOLDER, database: Path = DATABASE) -> Path:
                 if keep and table == "orders":
                     _copy_booked(db, database)
                 _load(db, table, folder / f"{table}.csv")
-            _check(db)
+            check(db)
             db.commit()
         if keep:
             _upgrade(database)
@@ -211,11 +241,13 @@ def build(folder: Path = SHOP_FOLDER, database: Path = DATABASE) -> Path:
     return database
 
 
-def ensure(database: Path = DATABASE) -> None:
+def ensure(database: store.Where = DATABASE) -> None:
     """Build the shop on first use, and bring an older one up to date. Else leave it alone."""
+    if store.is_postgres(database):
+        return  # nothing is ever built there by itself. The Order book looks at its version
     if database.exists():
         with closing(sqlite3.connect(database)) as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] >= 5:
+            if db.execute("PRAGMA user_version").fetchone()[0] >= store.VERSION:
                 return
     build(database=database)
 

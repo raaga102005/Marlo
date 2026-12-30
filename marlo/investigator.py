@@ -29,6 +29,7 @@ from marlo.forms import ASK, Draft, DraftLine, Investigation, NotSetUp, Suggesti
 from marlo.orderbook import Entry
 from marlo.reader import _TryAgain
 from marlo.records import RecordsUnavailable
+from marlo.records import store
 from marlo.records.lookups import DATABASE
 from marlo.records.server import KINDS, MOST_ORDERS
 
@@ -369,22 +370,21 @@ async def _suggest(entry: Entry, answer: dict, lines: list[Open], customers: tup
 
 # The agent
 
-def records_server(kind: str | None = None, database: Path = DATABASE, shop_id: str = "kirana",
+def records_server(kind: str | None = None, database: store.Where = DATABASE, shop_id: str = "kirana",
                    folder: Path | None = None) -> StdioServerParameters:
     """How to start the records server. MARLO_RECORDS picks one; nothing else in Marlo changes with it."""
     kind = kind or os.environ.get(RECORDS) or KINDS[0]
     if kind not in KINDS:
         raise NotSetUp(f"{RECORDS} is {kind!r}. Use one of: {', '.join(KINDS)}")
-    where = Path(database) if kind == "sqlite" else folder
+    where = database if kind == "sqlite" else folder
     return StdioServerParameters(
         command=sys.executable, cwd=Path(__file__).resolve().parents[1],
-        args=["-m", "marlo.records.server", kind, "--shop", shop_id,
-              *(["--where", str(Path(where).resolve())] if where else [])])
+        env=store.env(where), args=["-m", "marlo.records.server", kind, "--shop", shop_id, *store.argument(where)])
 
 
 def make_investigator(model: str | None = None, ask: Callable[..., Turn] = ask_gemini,
                       sleep: Callable[[float], None] = time.sleep, server=None,
-                      database: Path = DATABASE, shop_id: str = "kirana") -> Callable[[Entry], Investigation]:
+                      database: store.Where = DATABASE, shop_id: str = "kirana") -> Callable[[Entry], Investigation]:
     """An investigator that uses one model and one records server. `ask` and `sleep` are replaced in tests."""
 
     def investigate(entry: Entry) -> Investigation:

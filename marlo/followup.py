@@ -28,6 +28,7 @@ from marlo.forms import NotSetUp
 from marlo.payments import (BROKEN, DISPUTED, FEWEST, HABIT, KEPT, NOTED, OPEN, PROMISED, Account, Note, NotNow,
                             Proposal, Reminder)
 from marlo.reader import _TryAgain
+from marlo.records import store
 from marlo.records.lookups import DATABASE, _words
 
 if TYPE_CHECKING:
@@ -221,12 +222,12 @@ def _usable(answer) -> dict:
 ask_gemini = gemini(INSTRUCTIONS)
 
 
-def account_server(a: Account, database: Path = DATABASE, shop_id: str = "kirana") -> StdioServerParameters:
+def account_server(a: Account, database: store.Where = DATABASE, shop_id: str = "kirana") -> StdioServerParameters:
     """How to start the server for this one customer."""
     return StdioServerParameters(
         command=sys.executable, cwd=Path(__file__).resolve().parents[1],
         args=["-m", "marlo.records.accounts", a.customer.customer_id, "--today", a.today.isoformat(), "--shop", shop_id,
-              "--where", str(Path(database).resolve())])
+              *store.argument(database)], env=store.env(database))
 
 
 def _case(a: Account) -> str:
@@ -237,7 +238,7 @@ def _case(a: Account) -> str:
 
 def make_follow_up(model: str | None = None, ask: Callable[..., Turn] = ask_gemini,
                    sleep: Callable[[float], None] = time.sleep, server: Callable[[Account], object] | None = None,
-                   database: Path = DATABASE, shop_id: str = "kirana") -> Callable[[Account], tuple[Proposal, Decimal]]:
+                   database: store.Where = DATABASE, shop_id: str = "kirana") -> Callable[[Account], tuple[Proposal, Decimal]]:
     """A follow-up that uses one model. `ask`, `sleep` and `server` are replaced in tests."""
 
     def propose(a: Account) -> tuple[Proposal, Decimal]:

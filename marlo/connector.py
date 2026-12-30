@@ -10,7 +10,6 @@ import threading
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
-from pathlib import Path
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -27,6 +26,7 @@ from marlo.media import keep
 from marlo.orderbook import AlreadyDecided, OrderBook, WrongStep
 from marlo.people import INDIA
 from marlo.reader import DEFAULT_MODEL, ReaderFailed, read
+from marlo.records import store
 from marlo.tally import Tally, TallyClosed, TallyRefused, send_invoices
 from marlo.whatsapp import SOURCE, Inbox, Incoming, WhatsApp, WhatsAppFailed, failure, signed
 
@@ -38,16 +38,16 @@ BY = "WhatsApp"  # who noted an answer, in the history
 
 
 class Connector:
-    def __init__(self, database: Path, whatsapp: WhatsApp | None = None, tally: Tally | None = None, reader=read,
+    def __init__(self, database: store.Where, whatsapp: WhatsApp | None = None, tally: Tally | None = None, reader=read,
                  listener=listen, investigator=None, model: str | None = None, say: Callable[[str], None] = print,
-                 now: Callable[[], datetime] = lambda: datetime.now(INDIA)):
-        self.database, self.whatsapp, self.tally = database, whatsapp, tally
+                 now: Callable[[], datetime] = lambda: datetime.now(INDIA), shop_id: str = settings.SHOP):
+        self.database, self.shop_id, self.whatsapp, self.tally = database, shop_id, whatsapp, tally
         self._reader, self._listener, self._investigator, self._model = reader, listener, investigator, model
         self._now, self._tell, self._last = now, say, {}
         self.wake, self.stop = threading.Event(), threading.Event()
 
     def inbox(self) -> Inbox:
-        return Inbox(self.database, now=self._now)
+        return Inbox(self.database, self.shop_id, now=self._now)
 
     def _say(self, about: str, text: str | None) -> None:
         """Tell the person at the screen, but not the same trouble every twenty seconds."""
@@ -61,7 +61,7 @@ class Connector:
     # One round
 
     def work(self) -> None:
-        with OrderBook(database=self.database, now=self._now) as book, self._flow(book) as flow, self.inbox() as inbox:
+        with OrderBook(self.shop_id, self.database, now=self._now) as book, self._flow(book) as flow, self.inbox() as inbox:
             for row in inbox.new():
                 try:
                     if self._handle(row, book, flow):
@@ -158,7 +158,7 @@ class Connector:
             self.wake.clear()
             try:
                 if first:
-                    with OrderBook(database=self.database) as book, self._flow(book) as flow:
+                    with OrderBook(self.shop_id, self.database) as book, self._flow(book) as flow:
                         flow.catch_up()
                     first = False
                 self.work()
@@ -208,6 +208,7 @@ def make_app(connector: Connector, phone_id: str, secret: str, verify_token: str
                      lifespan=life)
 
 
-def from_settings(database: Path, whatsapp: WhatsApp | None, tally: Tally | None) -> Connector:
-    return Connector(database, whatsapp, tally, investigator=make_investigator(database=database),
+def from_settings(shop_id: str, database: store.Where, whatsapp: WhatsApp | None, tally: Tally | None) -> Connector:
+    return Connector(database, whatsapp, tally, investigator=make_investigator(database=database, shop_id=shop_id),
+                     shop_id=shop_id,
                      model=settings.get("MARLO_MODEL") or DEFAULT_MODEL)

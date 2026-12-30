@@ -1,12 +1,12 @@
 """One test for each fact the later blocks will ask for, and for what must never happen."""
 
 import csv
-import sqlite3
 from datetime import date
 from decimal import Decimal
 
 import pytest
 
+from marlo.records import store
 from marlo.records.build import SHOP_FOLDER, TABLES, BadData, build
 from marlo.records.lookups import NotFound, RecordsUnavailable, ShopRecords
 
@@ -187,6 +187,7 @@ def test_payment_on_account_lowers_the_balance(shop):
 
 # What must never happen
 
+
 @pytest.mark.parametrize("ask", [
     lambda s: s.get_product("nope"),
     lambda s: s.get_price("nope", "kg"),
@@ -203,8 +204,13 @@ def test_unknown_ids_raise_instead_of_returning_a_guess(shop, ask):
         ask(shop)
 
 
+def test_a_list_says_the_same_as_asking_one_by_one(shop):
+    assert shop.list_products() == [shop.get_product(p.product_id) for p in shop.list_products()]
+    assert shop.list_customers() == [shop.get_customer(c.customer_id) for c in shop.list_customers()]
+
+
 def test_records_cannot_be_written(shop):
-    with pytest.raises(sqlite3.OperationalError, match="readonly"):
+    with pytest.raises(store.Errors, match="read-?only"):
         shop._db.execute("UPDATE products SET stock_milli = 0")
 
 
@@ -220,6 +226,7 @@ def test_damaged_records_stop(tmp_path):
         ShopRecords("kirana", bad)
 
 
+@pytest.mark.sqlite_file
 def test_every_table_has_a_shop_and_shops_stay_apart(folder, tmp_path):
     # A second shop with the same ids as the first, but its own prices.
     for table in TABLES:
@@ -244,6 +251,7 @@ def test_every_table_has_a_shop_and_shops_stay_apart(folder, tmp_path):
         ShopRecords("third", database)
 
 
+@pytest.mark.sqlite_file
 @pytest.mark.parametrize("table, row, message", [
     ("products", "kirana,x,X,X,Rice,kg,lots", "products.csv row 44"),
     ("product_units", "kirana,sugar,tin,1,0", "product_units.csv"),

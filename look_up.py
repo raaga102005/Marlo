@@ -2,6 +2,7 @@
 
 import sys
 
+from marlo import settings
 from marlo.records import RecordsUnavailable, ShopRecords
 
 
@@ -39,7 +40,8 @@ if __name__ == "__main__":
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     try:
-        with ShopRecords() as records:
+        settings.load()
+        with ShopRecords(settings.shop(), settings.database()) as records:
             show(records, " ".join(sys.argv[1:]))
     except RecordsUnavailable as e:
         sys.exit(str(e))

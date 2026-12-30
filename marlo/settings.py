@@ -7,6 +7,9 @@ already in the environment wins over the file.
 import os
 from pathlib import Path
 
+from marlo.records import store
+from marlo.records.lookups import DATABASE
+
 WHATSAPP = {
     "WHATSAPP_PHONE_ID": "Phone number ID (a long number, not the phone number)",
     "WHATSAPP_TOKEN": "Access token",
@@ -15,6 +18,7 @@ WHATSAPP = {
 }
 TALLY = {"MARLO_TALLY_COMPANY": "Company name, exactly as Tally shows it"}
 SECRET = {"WHATSAPP_TOKEN", "WHATSAPP_APP_SECRET", "GEMINI_API_KEY"}
+SHOP = "kirana"  # the made-up shop
 
 
 def file() -> Path:
@@ -50,3 +54,23 @@ def get(name: str) -> str:
 
 def missing(names) -> list[str]:
     return [name for name in names if not get(name)]
+
+
+def database() -> store.Where:
+    """The file or the address with the shops' data."""
+    return store.place(get("MARLO_DATABASE") or DATABASE)
+
+
+def shop() -> str:
+    """The shop that this computer works for when nobody signs in, and whose WhatsApp number and Tally the keys open."""
+    return get("MARLO_SHOP") or SHOP
+
+
+def shop_folder() -> Path:
+    """Where that shop's CSV files are."""
+    return Path(get("MARLO_SHOP_FOLDER") or DATABASE.with_name(shop()))
+
+
+def ready(names, shop_id: str) -> bool:
+    """Whether these keys are here, and are this shop's. Another shop must never write from its number."""
+    return shop_id == shop() and not missing(names)
