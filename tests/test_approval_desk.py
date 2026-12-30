@@ -1,0 +1,297 @@
+"""The Approval desk, used the way a person would: open an order, press a button, read what it says."""
+
+import re
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from marlo import desk, reader
+from marlo.bench.cases import load_open
+from marlo.forms import Draft, DraftLine, Form, FormItem, Message, NotSetUp, Reply
+from marlo.orderbook import OrderBook
+from marlo.reader import ReaderFailed
+from marlo.records.build import build
+from marlo.run import take
+
+APP = str(Path(__file__).parents[1] / "approval_desk.py")
+SHARMA, STRANGER = "+91 00000 00001", "+91 00000 00099"
+ASHA, RAVI = "Asha Agrawal", "Ravi Joshi"
+
+
+@pytest.fixture
+def database(folder, tmp_path, monkeypatch):
+    path = build(folder, tmp_path / "shop.db")
+    monkeypatch.setenv("MARLO_DATABASE", str(path))
+    return path
+
+
+@pytest.fixture
+def book(database):
+    with OrderBook(database=database) as b:
+        yield b
+
+
+def new(book, *items, sender=SHARMA, text=None, is_order=True):
+    form = Form(is_order, tuple(FormItem(*i) for i in items))
+    return take(Message(text or str(items), sender), book, lambda m: Reply(form, Decimal("0.0006"))).order_id
+
+
+def start(you=ASHA, order=None, view="decide"):
+    at = AppTest.from_file(APP, default_timeout=20)
+    at.session_state["you"], at.session_state["view"], at.session_state["order"] = you, view, order
+    return ok(at.run())
+
+
+def ok(at):
+    assert not at.exception, at.exception
+    return at
+
+
+def press(at, key):
+    button = at.button(key=key)
+    assert not button.disabled, key
+    return ok(button.click().run())
+
+
+def said(at):
+    return " ".join(re.sub(r"\\(.)", r"\1", box.value) for kind in (at.success, at.warning, at.error, at.info)
+                    for box in kind)
+
+
+def keys(at):
+    return [b.key for b in at.button]
+
+
+def test_approve_then_deliver(book):
+    id_ = new(book, ("cheeni", 2, "bori"))
+    at = press(press(start(), f"open {id_}"), f"approve {id_}")
+    assert "ORD-1 approved. Draft invoice ₹4,300" in said(at) and at.session_state["order"] is None
+    assert (book.get(id_).status, book.history(id_)[-1].by) == ("approved", ASHA)
+    at = press(start(RAVI, id_, "deliver"), f"deliver {id_}")
+    assert "₹4,300 is now owed" in said(at)
+    assert (book.get(id_).status, book.history(id_)[-1].by) == ("delivered", RAVI)
+
+
+def test_without_a_name_nothing_can_be_decided(book):
+    ids = [new(book, ("cheeni", 2, "bori")), new(book, ("dal", 2, "kg")), new(book, text="Namaste", is_order=False)]
+    for id_ in ids:
+        at = start(None, id_)
+        assert "Choose your name" in said(at)
+        assert all(b.disabled for b in at.button
+                   if b.key and b.key.startswith(("approve", "reject", "close")) or (b.key or "").endswith("save"))
+
+
+def test_an_unclear_order_has_no_approve_button_until_it_is_filled_in(book):
+    id_ = new(book, ("dal", 5, "kg"))
+    at = start(order=id_)
+    assert f"approve {id_}" not in keys(at) and "could be" in said(at)
+    form = f"change {id_} 1"
+    box = at.selectbox(key=f"{form} product 0")
+    assert box.value is None and box.options[:5] == [o for o in box.options if "Dal ·" in o]  # likely ones first
+    ok(box.set_value("dal-toor").run())
+    ok(at.selectbox(key=f"{form} unit 0 dal-toor").set_value("kg").run())
+    at = press(at, f"{form} save")
+    assert "ready to approve" in said(at)
+    event = book.history(id_)[-1]
+    assert (event.by, event.reason, event.detail["marlos_mistake"]) == (ASHA, desk.FOUND_OUT, False)
+    press(at, f"approve {id_}")
+    assert book.get(id_).status == "approved"
+
+
+def test_a_change_needs_a_reason_and_marlos_mistakes_are_marked(book):
+    id_ = new(book, ("cheeni", 2, "bori"), ("jeera", 1, "kg"))
+    form = f"change {id_} 1"
+    at = press(start(order=id_), f"{form} remove 1")
+    ok(at.number_input(key=f"{form} quantity 0").set_value(2.5).run())
+    at = press(at, f"{form} save")
+    assert "Choose why" in said(at) and book.get(id_).check_number == 1
+    assert at.number_input(key=f"{form} quantity 0").value == 2.5  # nothing typed is lost
+    ok(at.selectbox(key=f"{form} why").set_value("Marlo got it wrong").run())
+    press(at, f"{form} save")
+    entry = book.get(id_)
+    assert [(l.product_id, l.quantity) for l in entry.checked.lines] == [("sugar", Decimal("2.5"))]
+    assert book.history(id_)[-1].detail["marlos_mistake"] is True
+
+
+def test_a_stopped_order_shows_why_and_keeps_the_note(book):
+    id_ = new(book, ("cheeni", 40, "bori"))
+    at = start(order=id_)
+    assert "over the credit limit" in said(at) and "Approve anyway" in at.button(key=f"approve {id_}").label
+    at.text_input(key=f"note {id_}").set_value("Paid by UPI")
+    press(at, f"approve {id_}")
+    assert book.history(id_)[-1].reason == "Paid by UPI"
+
+
+def test_nobody_approves_what_they_have_not_seen(book):
+    id_ = new(book, ("cheeni", 2, "bori"))
+    at = start(order=id_)
+    book.correct(id_, Draft(True, (DraftLine("sugar", 9, "bori"),), "sharma-kirana"), RAVI, "He called", False)
+    at = press(at, f"approve {id_}")  # the screen still showed 2 bori
+    assert "Someone has changed" in said(at) and book.get(id_).status == "waiting"
+    assert "19\\,350" in at.button(key=f"approve {id_}").label
+    press(at, f"approve {id_}")
+    assert book.invoice(id_).total == 19350
+
+
+def test_the_second_person_is_told_who_was_first(book):
+    id_ = new(book, ("cheeni", 2, "bori"))
+    at = start(order=id_)
+    book.approve(id_, 1, RAVI)
+    assert f"already done by {RAVI}" in said(press(at, f"approve {id_}"))
+    id_ = new(book, ("cheeni", 1, "bori"))
+    at = start(order=id_)
+    book.reject(id_, RAVI, "Called off")
+    assert "already rejected" in said(press(at, f"approve {id_}"))
+
+
+def test_rejecting_and_cancelling_need_a_reason(book):
+    id_ = new(book, ("cheeni", 2, "bori"))
+    at = press(start(order=id_), f"reject button {id_}")
+    assert "Give a reason" in said(at)
+    ok(at.selectbox(key=f"reject {id_}").set_value("Another reason").run())
+    assert "Give a reason" in said(press(at, f"reject button {id_}"))
+    at.text_input(key=f"reject {id_} note").set_value("Moved away")
+    press(at, f"reject button {id_}")
+    assert (book.get(id_).status, book.history(id_)[-1].reason) == ("rejected", "Moved away")
+
+    id_ = new(book, ("cheeni", 3, "bori"))
+    book.approve(id_, 1, ASHA)
+    at = start(order=id_, view="deliver")
+    at.selectbox(key=f"cancel {id_}").set_value("The customer called it off")
+    assert "credit are free again" in said(press(at, f"cancel button {id_}"))
+    assert book.get(id_).status == "cancelled"
+
+
+def test_a_delivery_can_be_undone_and_a_mistake_reported(book):
+    id_ = new(book, ("cheeni", 2, "bori"))
+    book.approve(id_, 1, ASHA)
+    book.deliver(id_, ASHA)
+    at = start(order=id_, view="closed")
+    at.radio(key=f"mistake {id_}").set_value("Marlo got it wrong")
+    at.text_input(key=f"mistake {id_} note").set_value("Wanted atta")
+    at = press(at, f"mistake button {id_}")
+    assert book.history(id_)[-1].detail == {"marlos_mistake": True}
+    at.text_input(key=f"undo {id_}").set_value("Van came back")
+    press(at, f"undo button {id_}")
+    assert book.get(id_).status == "approved"
+
+
+def test_a_greeting_is_closed_in_one_press(book):
+    id_ = new(book, text="Namaste", is_order=False)
+    press(start(order=id_), f"close {id_}")
+    assert (book.get(id_).status, book.history(id_)[-1].reason) == ("rejected", desk.NOT_AN_ORDER)
+
+
+def test_an_unknown_number_needs_a_customer_first(book):
+    id_ = new(book, ("cheeni", 2, "bori"), sender=STRANGER)
+    at = start(order=id_)
+    assert at.button(key=f"approve {id_}").disabled and "no customer yet" in said(at)
+
+
+# Adding messages
+
+def send(monkeypatch, answer, text="2 bori cheeni", sender=f"Sharma Kirana Store, {SHARMA}"):
+    def read(message):
+        if isinstance(answer, Exception):
+            raise answer
+        return Reply(answer)
+    monkeypatch.setattr(reader, "read", read)
+    at = start(view="add")
+    at.text_area[0].set_value(text)
+    if sender:
+        at.selectbox(key="sender").set_value(sender)
+    return ok(next(b for b in at.button if b.label == "Read this message").click().run())
+
+
+SUGAR = Form(True, (FormItem("cheeni", 2, "bori"),))
+
+
+def test_a_new_message_opens_as_an_order(book, monkeypatch):
+    at = send(monkeypatch, SUGAR)
+    assert at.session_state["order"] == "ORD-1" and "approve ORD-1" in keys(at)
+    assert book.get("ORD-1").message == Message("2 bori cheeni", SHARMA)
+
+
+def test_when_the_ai_is_down_the_message_is_typed_in(book, monkeypatch):
+    at = send(monkeypatch, ReaderFailed("no answer"))
+    assert "has not read this message" in said(at)
+    form = "change ORD-1 0"
+    assert at.selectbox(key=f"{form} customer").value == "sharma-kirana"
+    ok(at.selectbox(key=f"{form} product 0").set_value("sugar").run())
+    at.number_input(key=f"{form} quantity 0").set_value(2.0)
+    ok(at.selectbox(key=f"{form} unit 0 sugar").set_value("bori").run())
+    press(press(at, f"{form} save"), "approve ORD-1")
+    assert book.invoice("ORD-1").total == 4300
+
+
+def test_marlo_can_try_an_unread_message_again(book, monkeypatch):
+    at = send(monkeypatch, ReaderFailed("no answer"))
+    monkeypatch.setattr(reader, "read", lambda m: Reply(SUGAR))
+    assert "approve ORD-1" in keys(press(at, "again ORD-1"))
+    assert len(book.entries()) == 1
+
+
+def test_without_a_key_the_message_is_kept_and_the_reason_shown(book, monkeypatch):
+    at = send(monkeypatch, NotSetUp("Set GEMINI_API_KEY first."))
+    assert "GEMINI_API_KEY" in said(at) and "is saved" in said(at)
+    assert book.get("ORD-1").status == "waiting" and book.history("ORD-1")[-1].action == "read_failed"
+
+
+def test_an_empty_message_is_not_saved(book, monkeypatch):
+    assert "type the message" in said(send(monkeypatch, SUGAR, "  ", None)) and book.entries() == []
+
+
+def test_what_counts_as_a_phone_number():
+    assert all(desk.is_phone(t) for t in ("+91 00000 00001", "0000000001", "+91-00000-00001"))
+    assert not any(desk.is_phone(t) for t in ("Raju", "12345", "+++--- ()()", "Raju 0000000001"))
+
+
+# Starting up, and trouble
+
+def test_the_first_start_builds_the_shop_and_offers_examples(tmp_path, monkeypatch):
+    monkeypatch.setenv("MARLO_DATABASE", str(tmp_path / "new.db"))
+    at = start(None)
+    ok(next(b for b in at.button if b.label == "Load the examples").click().run())
+    with OrderBook(database=tmp_path / "new.db") as book:
+        standing = {desk.standing(e) for e in book.entries()}
+        assert standing == {"clear", "unclear", "stopped", "not an order", "not read"}
+        for entry in book.entries():
+            start(order=entry.order_id)
+
+
+def test_unreadable_records_stop_everything(tmp_path, monkeypatch):
+    broken = tmp_path / "broken.db"
+    broken.write_bytes(b"this is not a database at all")
+    monkeypatch.setenv("MARLO_DATABASE", str(broken))
+    at = start()
+    assert "nothing can be decided" in said(at) and not at.button
+    assert broken.read_bytes() == b"this is not a database at all"
+
+
+def test_the_biggest_order_comes_first_and_greetings_last(book):
+    hello = new(book, text="Namaste", is_order=False)
+    small, big = new(book, ("cheeni", 1, "bori")), new(book, ("cheeni", 5, "bori"))
+    unknown = new(book, ("dal", 5, "kg"))
+    assert [e.order_id for e in desk.queue(book.entries())] == [unknown, big, small, hello]
+
+
+def test_nothing_in_a_message_becomes_formatting():
+    text = "**b** <i> :red[x] $a$ [l](http://e.com) www.e.com a@e.com `c`"
+    shown = desk.plain(text)
+    assert not re.search(r"(?<!\\)[*<>:\[\]$()`@./]", shown)
+    assert "www\u2060\\." in shown and "http\u2060\\:" in shown
+    assert re.sub(r"\\(.)|\u2060", r"\1", shown) == text
+
+
+def test_every_open_message_can_be_shown(book):
+    """All 70, as orders waiting for a person. A sample of pages is drawn; every label is made."""
+    for case in load_open(book.shop):
+        form = Form(case.is_order, tuple(FormItem(l.item, l.quantity, l.unit) for l in case.lines), case.customer)
+        entry = take(case.message, book, lambda m: Reply(form))
+        assert desk.customer_name(entry, book.shop) and desk.standing(entry) in desk.BADGES
+        assert all(desk.step(e) for e in book.history(entry.order_id))
+    start()
+    for entry in book.entries()[::7]:
+        start(order=entry.order_id)

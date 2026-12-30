@@ -1,1 +1,2 @@
 google-genai==3.12.0
+streamlit==1.69.0

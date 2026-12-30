@@ -4,6 +4,7 @@ import sqlite3
 from contextlib import closing
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from threading import Barrier, Thread
 
 import pytest
@@ -11,7 +12,7 @@ import pytest
 import order_book
 from marlo.bench.cases import load_open
 from marlo.forms import Draft, DraftLine, Form, FormItem, Message, Reply
-from marlo.orderbook import INDIA, AlreadyDecided, CannotApprove, Changed, OrderBook
+from marlo.orderbook import INDIA, AlreadyDecided, CannotApprove, Changed, OrderBook, WrongStep
 from marlo.reader import ReaderFailed
 from marlo.records import NotFound, RecordsUnavailable
 from marlo.records.build import BadData, build
@@ -419,3 +420,144 @@ def test_the_commands(book, database, monkeypatch):
     assert "Someone has changed" in order_book.main(["approve", "ORD-1", "--check", "9", "--by", "Asha"])
     assert "ORD-1 is approved by Asha" in order_book.main(["approve", "ORD-1", "--check", "1", "--by", "Asha"])
     assert "was already approved by Asha" in order_book.main(["approve", "ORD-1", "--check", "1", "--by", "R"])
+
+
+# After approval: delivered, undone, cancelled
+
+def holds(book, customer="sharma-kirana", product="sugar"):
+    return book.shop.get_balance(customer), book.shop.check_stock(product)
+
+
+def approved(book, *items, **more):
+    entry = new(book, *(items or [("cheeni", 2, "bori")]), **more)
+    return book.approve(entry.order_id, entry.check_number, "Asha").entry
+
+
+def test_delivering_moves_the_goods_out_and_the_money_to_owed(book):
+    balance, stock = holds(book)
+    entry = approved(book)
+    done = book.deliver(entry.order_id, "Ravi")
+    assert (done.entry.status, done.by, done.already_done) == ("delivered", "Ravi", False)
+    now, left = holds(book)
+    assert (now.owed, now.promised, now.available) == (
+        balance.owed + 4300, balance.promised, balance.available - 4300)
+    assert (left.on_hand, left.promised, left.available) == (
+        stock.on_hand - 100, stock.promised, stock.available - 100)
+    assert book.shop.payment_history("sharma-kirana").bills[0].order_id == entry.order_id
+    assert book.deliver(entry.order_id, "Asha").by == "Ravi" and holds(book) == (now, left)
+    again = book.approve(entry.order_id, 1, "Meena")
+    assert (again.already_done, again.by, again.entry.status) == (True, "Asha", "delivered")
+
+
+def test_cancelling_frees_stock_and_credit_and_the_invoice(book, database):
+    before = holds(book)
+    entry = approved(book)
+    assert holds(book) != before
+    with pytest.raises(ValueError, match="reason"):
+        book.cancel(entry.order_id, "Asha", "")
+    done = book.cancel(entry.order_id, "Asha", "Shop closed")
+    assert (done.entry.status, done.invoice.status) == ("cancelled", "cancelled")
+    assert holds(book) == before
+    assert book.cancel(entry.order_id, "Ravi", "Again").by == "Asha"
+    assert entry.order_id not in [o.order_id for o in book.shop.recent_orders("sharma-kirana", limit=99)]
+    with pytest.raises(AlreadyDecided, match="already cancelled"):
+        book.approve(entry.order_id, 1, "Asha")
+    assert [len(book.entries(s)) for s in ("approved", "cancelled", None)] == [0, 1, 1]
+
+
+def test_a_delivery_marked_by_mistake_can_be_undone(book):
+    entry = approved(book)
+    before = holds(book)
+    book.deliver(entry.order_id, "Ravi")
+    done = book.undo_delivery(entry.order_id, "Asha", "Wrong order")
+    assert (done.entry.status, done.by) == ("approved", "Asha") and holds(book) == before
+    assert book.deliver(entry.order_id, "Meena").by == "Meena"
+
+
+def test_steps_out_of_order_change_nothing(book):
+    waiting, done = new(book, ("cheeni", 2, "bori")), approved(book, ("jeera", 2, "kg"))
+    before = holds(book), book.history(waiting.order_id), book.history(done.order_id)
+    for wrong in (lambda: book.deliver(waiting.order_id, "Asha"), lambda: book.cancel(waiting.order_id, "Asha", "x"),
+                  lambda: book.undo_delivery(done.order_id, "Asha", "x"),
+                  lambda: book.report_mistake(waiting.order_id, "Asha", "x", True)):
+        with pytest.raises(WrongStep):
+            wrong()
+    assert (holds(book), book.history(waiting.order_id), book.history(done.order_id)) == before
+    book.deliver(done.order_id, "Asha")
+    with pytest.raises(WrongStep, match="is delivered, not approved"):
+        book.cancel(done.order_id, "Asha", "x")
+
+
+def test_delivered_and_cancelled_at_once_ends_as_one_of_them(book, database):
+    entry = approved(book)
+    done = at_once(database, [lambda b: b.deliver(entry.order_id, "Ravi"),
+                              lambda b: b.cancel(entry.order_id, "Asha", "x")] * 3)
+    kinds = [type(d).__name__ for d in done]
+    assert kinds.count("WrongStep") == 3 and len([d for d in done if getattr(d, "already_done", None) is False]) == 1
+    assert len(book.history(entry.order_id)) == 5
+
+
+def test_a_half_saved_delivery_is_not_saved(book, database):
+    entry = approved(book)
+    before = holds(book)
+    with closing(sqlite3.connect(database)) as db:
+        db.execute("CREATE TRIGGER broken AFTER INSERT ON deliveries BEGIN SELECT RAISE(ABORT, 'disk'); END")
+    with pytest.raises(RecordsUnavailable, match="Nothing was saved"):
+        book.deliver(entry.order_id, "Asha")
+    assert holds(book) == before and book.get(entry.order_id).status == "approved"
+
+
+def test_a_reported_mistake_goes_in_the_history(book):
+    entry = approved(book)
+    book.report_mistake(entry.order_id, "Asha", "Wanted atta", marlos_mistake=True)
+    event = book.history(entry.order_id)[-1]
+    assert (event.action, event.reason, event.detail) == ("mistake_reported", "Wanted atta", {"marlos_mistake": True})
+
+
+def test_nobody_overwrites_a_change_they_have_not_seen(book):
+    entry = new(book, ("cheeni", 2, "bori"))
+    three = Draft(True, (DraftLine("sugar", 3, "bori"),), "sharma-kirana")
+    book.correct(entry.order_id, three, "Ravi", "He called", False, check_number=1)
+    for late in (lambda: book.correct(entry.order_id, three, "Asha", "x", False, check_number=1),
+                 lambda: book.reject(entry.order_id, "Asha", "x", check_number=1)):
+        with pytest.raises(Changed, match="Someone has changed"):
+            late()
+    assert book.get(entry.order_id).status == "waiting" and book.get(entry.order_id).check_number == 2
+
+
+def test_a_rebuild_keeps_deliveries_until_the_stock_is_counted_again(book, folder, database):
+    entry = approved(book, ("cheeni", 2, "bori"), ("jeera", 1, "kg"))
+    book.deliver(entry.order_id, "Asha")
+    sugar, jeera = book.shop.check_stock("sugar"), book.shop.check_stock("jeera")
+    build(folder, database)
+    assert (book.shop.check_stock("sugar"), book.shop.check_stock("jeera")) == (sugar, jeera)
+    change(folder, "products", "Staples,kg,1800", "Staples,kg,1650")
+    build(folder, database)
+    assert book.shop.check_stock("sugar").on_hand == 1650 and book.shop.check_stock("jeera") == jeera
+    assert book.get(entry.order_id).status == "delivered"
+
+
+def test_an_order_book_from_block_5_is_upgraded_with_every_row(folder, tmp_path):
+    old, now = tmp_path / "old.db", build(folder, tmp_path / "now.db")
+    with OrderBook(database=now, now=Clock()) as b:
+        approved(b)
+        new(b, ("dal", 5, "kg"))
+    schema = (Path(__file__).parent / "schema_block_5.sql").read_text(encoding="utf-8")
+    with closing(sqlite3.connect(old)) as db:
+        db.executescript(schema)
+        db.execute("ATTACH ? AS now", [str(now)])
+        for (table,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
+            db.execute(f"INSERT INTO main.{table} SELECT * FROM now.{table}")
+        db.commit()
+    with pytest.raises(RecordsUnavailable, match="orders are safe.*marlo.records.build"):
+        OrderBook(database=old)
+    build(folder, old)
+    with OrderBook(database=old, now=Clock()) as b, OrderBook(database=now) as same:
+        assert b.entries() == same.entries() and b.history("ORD-1") == same.history("ORD-1")
+        assert b.invoice("ORD-1") == same.invoice("ORD-1") and holds(b) == holds(same)
+        assert b.deliver("ORD-1", "Asha").entry.status == "delivered"
+        assert b.shop.list_staff()
+    with closing(sqlite3.connect(old)) as db:
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+        with pytest.raises(sqlite3.IntegrityError, match="history"):
+            db.execute("DELETE FROM events")

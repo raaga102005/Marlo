@@ -1,4 +1,4 @@
-"""Take orders through the Order book by hand, until the Approval desk (block 6) exists.
+"""Take orders through the Order book from the command line. The Approval desk (block 6) does more.
 
     python order_book.py add "2 bori cheeni aur 5 kilo besan" --from "+91 00000 00001"
     python order_book.py list

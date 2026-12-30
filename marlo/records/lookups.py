@@ -46,7 +46,7 @@ class Product:
 @dataclass(frozen=True)
 class Stock:
     base_unit: str
-    on_hand: Decimal
+    on_hand: Decimal    # last count, less what was delivered since; below zero when the count is wrong
     promised: Decimal   # in approved orders that have not been delivered
     available: Decimal  # on_hand - promised
 
@@ -60,6 +60,13 @@ class Customer:
     area: str
     credit_limit: Decimal
     credit_days: int
+
+
+@dataclass(frozen=True)
+class Person:
+    """Someone in the shop who may decide on orders."""
+    name: str
+    role: str
 
 
 @dataclass(frozen=True)
@@ -240,6 +247,9 @@ class ShopRecords:
         if not rows:
             raise NotFound(f"No product {product_id!r}")
         base_unit, stock = rows[0]
+        [(gone,)] = self._rows("SELECT coalesce(sum(quantity_milli), 0) FROM deliveries "
+                               "WHERE shop_id = :shop AND product_id = :id", id=product_id)
+        stock -= gone
         promised = sum((_quantity(q) * _quantity(size) for q, size in self._rows(
             "SELECT i.quantity_milli, u.size_milli FROM order_items i "
             "JOIN orders o USING (shop_id, order_id) "
@@ -254,6 +264,12 @@ class ShopRecords:
         return [self.get_product(id_) for (id_,) in self._rows(
             "SELECT substitute_id FROM substitutes WHERE shop_id = :shop AND product_id = :id "
             "ORDER BY rank", id=product_id)]
+
+    # People
+
+    def list_staff(self) -> list[Person]:
+        return [Person(*row) for row in self._rows(
+            "SELECT name, role FROM staff WHERE shop_id = :shop ORDER BY rowid")]
 
     # Customers
 
@@ -287,7 +303,7 @@ class ShopRecords:
     # Past orders and accounts
 
     def _orders(self, customer_id: str) -> list[Order]:
-        """All of a customer's orders, newest first."""
+        """All of a customer's orders, newest first, without cancelled ones."""
         self.get_customer(customer_id)
         items: dict[str, list[OrderItem]] = {}
         for order_id, product_id, name, unit, quantity, price in self._rows(
@@ -303,7 +319,8 @@ class ShopRecords:
                   sum((i.total for i in items.get(order_id, ())), Decimal(0)))
             for order_id, day, status in self._rows(
                 "SELECT order_id, order_date, status FROM orders WHERE shop_id = :shop "
-                "AND customer_id = :id ORDER BY order_date DESC, rowid DESC", id=customer_id)]
+                "AND customer_id = :id AND status <> 'cancelled' "
+                "ORDER BY order_date DESC, rowid DESC", id=customer_id)]
 
     def recent_orders(self, customer_id: str, product_id: str | None = None, limit: int = 5) -> list[Order]:
         """Newest orders first, whole, optionally only those containing a product.

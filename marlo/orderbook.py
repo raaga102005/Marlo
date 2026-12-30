@@ -4,6 +4,7 @@
         entry = book.receive(Message("2 bori cheeni", "+91 00000 00001"))   gives it an order number
         entry = book.record_check(entry.order_id, checked)                  now a person can decide
         book.approve(entry.order_id, entry.check_number, by="Asha")         one order, one draft invoice
+        book.deliver(entry.order_id, by="Asha")                             the goods have left the shop
 
 Plain code only. Each call is saved whole or not at all, together with its line in the history.
 Approving checks stock, price and credit again inside the same save, while no other order can be
@@ -16,7 +17,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 from marlo.checker import check_draft, rupees
@@ -31,6 +32,14 @@ SAME_MESSAGE = timedelta(hours=24)
 
 class CannotApprove(Exception):
     """The order is not ready: something in it is unknown, or nothing has been checked yet."""
+
+
+class WrongStep(Exception):
+    """This cannot be done to an order that stands where this one does. `entry` shows where that is."""
+
+    def __init__(self, text: str, entry: "Entry"):
+        super().__init__(text)
+        self.entry = entry
 
 
 class AlreadyDecided(Exception):
@@ -55,7 +64,7 @@ class Entry:
     order_id: str
     received_at: datetime
     message: Message
-    status: str                    # "waiting", "approved" or "rejected"
+    status: str                    # "waiting", "approved", "rejected", "delivered" or "cancelled"
     duplicate_of: str | None       # an earlier order number with the same message
     form: Form | None              # what the AI read
     checked: CheckedOrder | None   # the latest check, with any correction
@@ -65,7 +74,8 @@ class Entry:
 @dataclass(frozen=True)
 class Event:
     at: datetime
-    action: str  # received, read, read_failed, checked, corrected, changed, approved or rejected
+    action: str  # received, read, read_failed, checked, corrected, changed, approved, rejected,
+                 # delivered, delivery_undone, cancelled or mistake_reported
     by: str
     reason: str | None
     model: str | None
@@ -80,7 +90,7 @@ class Invoice:
     created_at: datetime
     due_date: date
     total: Decimal
-    status: str
+    status: str  # "draft", or "cancelled" with its order
 
 
 @dataclass(frozen=True)
@@ -178,8 +188,8 @@ class OrderBook:
             raise RecordsUnavailable(str(e)) from e
         try:
             self._db.execute("PRAGMA foreign_keys = ON")
-            if self._rows("PRAGMA user_version") != [(1,)]:
-                raise RecordsUnavailable("This database has no order book. Run: python -m marlo.records.build")
+            if self._rows("PRAGMA user_version") != [(2,)]:
+                raise RecordsUnavailable("This database is from an older Marlo. Your orders are safe. Run: python -m marlo.records.build")
         except Exception:
             self.close()
             raise
@@ -286,15 +296,23 @@ class OrderBook:
 
     # Decisions
 
-    def correct(self, order_id: str, draft: Draft, by: str, reason: str, marlos_mistake: bool) -> Entry:
+    @staticmethod
+    def _as_seen(entry: Entry, check_number: int | None) -> None:
+        if check_number not in (None, entry.check_number):
+            raise Changed(f"Someone has changed {entry.order_id} since you opened it. Nothing was saved.", entry)
+
+    def correct(self, order_id: str, draft: Draft, by: str, reason: str, marlos_mistake: bool,
+                check_number: int | None = None) -> Entry:
         """Replace the order with a person's version and check it. It still has to be approved.
 
         `marlos_mistake` is False when the customer changed their mind, so that later it does not
-        count against Marlo.
+        count against Marlo. With `check_number`, the check the person was looking at, nobody can
+        overwrite a colleague's change they have not seen.
         """
         by, reason = _person(by), _reason(reason)
         with self._saving():
             entry = self._waiting(order_id)
+            self._as_seen(entry, check_number)
             checked = _with_warnings(entry, check_draft(draft, self.shop))
             self._save_check(entry, checked, "corrected", by, reason, marlos_mistake=bool(marlos_mistake))
         return self.get(order_id)
@@ -309,8 +327,8 @@ class OrderBook:
         by, changed = _person(by), None
         with self._saving():
             entry = self.get(order_id)
-            if entry.status == "approved":
-                return self._decision(entry, already_done=True)
+            if entry.status in ("approved", "delivered"):
+                return self._decision(entry, already_done=True, action="approved")
             self._waiting(order_id)
             seen = entry.checked
             if seen is None:
@@ -349,28 +367,85 @@ class OrderBook:
         self._rows("UPDATE requests SET status = 'approved', checked = :checked "
                    "WHERE shop_id = :shop AND order_id = :id", checked=_dump(asdict(order)), id=order_id)
 
-    def reject(self, order_id: str, by: str, reason: str) -> Decision:
+    def reject(self, order_id: str, by: str, reason: str, check_number: int | None = None) -> Decision:
         """Close it without an order. Also for greetings, payments and other messages that are not orders."""
         by, reason = _person(by), _reason(reason)
         with self._saving():
             entry = self.get(order_id)
             if entry.status == "rejected":
                 return self._decision(entry, already_done=True)
-            self._waiting(order_id)
+            self._as_seen(self._waiting(order_id), check_number)
             self._rows("UPDATE requests SET status = 'rejected' WHERE shop_id = :shop AND order_id = :id",
                        id=order_id)
             self._event(order_id, "rejected", by, reason)
         return self._decision(self.get(order_id), already_done=False)
 
-    def _decision(self, entry: Entry, already_done: bool) -> Decision:
-        event = next(e for e in self.history(entry.order_id) if e.action == entry.status)
-        invoice = self.invoice(entry.order_id) if entry.status == "approved" else None
+    def _decision(self, entry: Entry, already_done: bool, action: str | None = None) -> Decision:
+        event = [e for e in self.history(entry.order_id) if e.action == (action or entry.status)][-1]
+        invoice = None if entry.status in ("waiting", "rejected") else self.invoice(entry.order_id)
         return Decision(entry, event.by, event.at, already_done, invoice)
+
+    # After approval
+
+    def _move(self, entry: Entry, now: str, to: str, action: str, by: str, reason: str | None = None) -> None:
+        if entry.status != now:
+            raise WrongStep(f"{entry.order_id} is {entry.status}, not {now}. Nothing was saved.", entry)
+        self._rows("UPDATE orders SET status = :to WHERE shop_id = :shop AND order_id = :id",
+                   to=to, id=entry.order_id)
+        self._event(entry.order_id, action, by, reason)
+
+    def deliver(self, order_id: str, by: str) -> Decision:
+        """The goods have left: they come off the stock, and the customer owes for them."""
+        by = _person(by)
+        with self._saving():
+            entry = self.get(order_id)
+            if entry.status == "delivered":
+                return self._decision(entry, already_done=True)
+            self._move(entry, "approved", "delivered", "delivered", by)
+            gone: dict[str, Decimal] = {}
+            for line in entry.checked.lines:
+                size = next(u.size for u in self.shop.get_product(line.product_id).units if u.unit == line.unit)
+                gone[line.product_id] = gone.get(line.product_id, Decimal(0)) + line.quantity * size
+            for product_id, amount in gone.items():
+                self._add("deliveries", order_id=order_id, product_id=product_id,
+                          quantity_milli=int((amount * 1000).to_integral_value(ROUND_HALF_UP)))
+        return self._decision(self.get(order_id), already_done=False)
+
+    def undo_delivery(self, order_id: str, by: str, reason: str) -> Decision:
+        """It was marked delivered by mistake, or came back. It holds stock and credit again."""
+        by, reason = _person(by), _reason(reason)
+        with self._saving():
+            self._move(self.get(order_id), "delivered", "approved", "delivery_undone", by, reason)
+            self._rows("DELETE FROM deliveries WHERE shop_id = :shop AND order_id = :id", id=order_id)
+        return self._decision(self.get(order_id), already_done=False, action="delivery_undone")
+
+    def cancel(self, order_id: str, by: str, reason: str) -> Decision:
+        """Call off an approved order. Its stock and credit are free again, and its invoice is cancelled."""
+        by, reason = _person(by), _reason(reason)
+        with self._saving():
+            entry = self.get(order_id)
+            if entry.status == "cancelled":
+                return self._decision(entry, already_done=True)
+            self._move(entry, "approved", "cancelled", "cancelled", by, reason)
+            self._rows("UPDATE invoices SET status = 'cancelled' WHERE shop_id = :shop AND order_id = :id",
+                       id=order_id)
+        return self._decision(self.get(order_id), already_done=False)
+
+    def report_mistake(self, order_id: str, by: str, reason: str, marlos_mistake: bool) -> Entry:
+        """Something in an approved order turned out wrong. It only goes in the history, for block 9."""
+        by, reason = _person(by), _reason(reason)
+        with self._saving():
+            entry = self.get(order_id)
+            if entry.status in ("waiting", "rejected"):
+                raise WrongStep(f"{order_id} is {entry.status}, so there is no saved order to report.", entry)
+            self._event(order_id, "mistake_reported", by, reason, {"marlos_mistake": bool(marlos_mistake)})
+        return self.get(order_id)
 
     # Looking things up
 
-    _ENTRY = ("SELECT order_id, received_at, message, sender, status, duplicate_of, form, checked, check_number "
-              "FROM requests WHERE shop_id = :shop ")
+    _ENTRY = ("SELECT * FROM (SELECT r.order_id, received_at, message, sender, coalesce(o.status, r.status) AS status, "
+              "duplicate_of, form, checked, check_number FROM requests r LEFT JOIN orders o USING (shop_id, order_id) "
+              "WHERE r.shop_id = :shop ORDER BY r.rowid) ")
 
     @staticmethod
     def _entry(row: tuple) -> Entry:
@@ -379,15 +454,15 @@ class OrderBook:
                      _load_form(form), _load_checked(checked), number)
 
     def get(self, order_id: str) -> Entry:
-        rows = self._rows(self._ENTRY + "AND order_id = :id", id=order_id)
+        rows = self._rows(self._ENTRY + "WHERE order_id = :id", id=order_id)
         if not rows:
             raise NotFound(f"No order {order_id!r} in the order book")
         return self._entry(rows[0])
 
     def entries(self, status: str | None = None) -> list[Entry]:
-        """All of them, or only "waiting", "approved" or "rejected". Oldest first."""
+        """All of them, or only those with one status. Oldest first."""
         return [self._entry(row) for row in self._rows(
-            self._ENTRY + "AND (:status IS NULL OR status = :status) ORDER BY rowid", status=status)]
+            self._ENTRY + "WHERE :status IS NULL OR status = :status", status=status)]
 
     def history(self, order_id: str) -> list[Event]:
         """Every step of one order, oldest first."""

@@ -21,7 +21,7 @@ SCHEMA = Path(__file__).with_name("schema.sql")
 
 # Parents before children, so every reference already exists.
 TABLES = [
-    "shops", "products", "product_units", "product_nicknames", "unit_names", "substitutes",
+    "shops", "staff", "products", "product_units", "product_nicknames", "unit_names", "substitutes",
     "customers", "customer_nicknames", "orders", "order_items", "payments",
 ]
 
@@ -98,9 +98,9 @@ def _has_book(database: Path) -> bool:
             version = db.execute("PRAGMA user_version").fetchone()[0]
     except sqlite3.Error as e:
         raise BadData(f"{database} cannot be read, and may hold saved orders. Move it away first: {e}") from e
-    if version not in (0, 1):
+    if version not in (0, 1, 2):
         raise BadData(f"{database} was made by a newer Marlo")
-    return version == 1
+    return version > 0
 
 
 def _copy_booked(draft: sqlite3.Connection, database: Path) -> None:
@@ -117,6 +117,32 @@ def _copy_booked(draft: sqlite3.Connection, database: Path) -> None:
     draft.execute("DETACH live")
 
 
+def _upgrade(database: Path) -> None:
+    """Bring an order book from block 5 up to today's tables. Every row is kept."""
+    with closing(sqlite3.connect(database, isolation_level=None)) as db, closing(sqlite3.connect(":memory:")) as new:
+        new.executescript(SCHEMA.read_text(encoding="utf-8"))
+        tables = dict(new.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL"))
+        db.execute("PRAGMA foreign_keys = OFF")  # or dropping `orders` would empty the tables that refer to it
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("PRAGMA user_version").fetchone()[0] == 1:
+                for table in ("staff", "deliveries"):
+                    db.execute(tables[table])
+                for table in ("orders", "invoices"):  # SQLite cannot change a CHECK in place
+                    db.execute(tables[table].replace(f"CREATE TABLE {table}", f"CREATE TABLE {table}_new", 1))
+                    db.execute(f"INSERT INTO {table}_new SELECT * FROM {table} ORDER BY rowid")
+                    db.execute(f"DROP TABLE {table}")
+                    db.execute(f"ALTER TABLE {table}_new RENAME TO {table}")
+                if db.execute("PRAGMA foreign_key_check").fetchone():
+                    raise sqlite3.IntegrityError("the saved orders do not fit together")
+                db.execute("PRAGMA user_version = 2")
+            db.execute("COMMIT")
+        except sqlite3.Error as e:
+            if db.in_transaction:
+                db.execute("ROLLBACK")
+            raise BadData(f"The order book was not upgraded, and nothing changed: {e}") from e
+
+
 def _swap(draft: Path, database: Path) -> None:
     """Replace the shop's records inside the live database, all at once, and leave the Order book alone."""
     with closing(sqlite3.connect(database, isolation_level=None)) as db:
@@ -125,6 +151,10 @@ def _swap(draft: Path, database: Path) -> None:
         try:
             db.execute("BEGIN IMMEDIATE")
             db.execute("PRAGMA defer_foreign_keys = ON")
+            # A product with a new count: the count already includes what was delivered.
+            db.execute("DELETE FROM main.deliveries WHERE NOT EXISTS (SELECT 1 FROM new.products n "
+                       "JOIN main.products m USING (shop_id, product_id) WHERE n.stock_milli = m.stock_milli "
+                       "AND n.shop_id = deliveries.shop_id AND n.product_id = deliveries.product_id)")
             for table in TABLES:
                 own = f"WHERE NOT {BOOKED.format('main.')}" if table in ("orders", "order_items") else ""
                 db.execute(f"DELETE FROM main.{table} {own}")
@@ -155,6 +185,7 @@ def build(folder: Path = SHOP_FOLDER, database: Path = DATABASE) -> Path:
             _check(db)
             db.commit()
         if keep:
+            _upgrade(database)
             _swap(draft, database)
         else:
             os.replace(draft, database)
