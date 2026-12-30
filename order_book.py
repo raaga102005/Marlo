@@ -15,6 +15,7 @@ import sys
 
 from check_message import show
 from marlo.checker import rupees
+from marlo.flow import Busy, OrderFlow
 from marlo.forms import Message, NotSetUp
 from marlo.orderbook import AlreadyDecided, CannotApprove, Changed, Decision, Entry, OrderBook
 from marlo.reader import DEFAULT_MODEL
@@ -56,9 +57,8 @@ def main(arguments: list[str]) -> str:
     o = parser.parse_args(arguments)
     with OrderBook() as book:
         if o.command == "add":
-            from marlo.run import take
-            model = os.environ.get("MARLO_MODEL") or DEFAULT_MODEL
-            return describe(take(Message(o.text, o.sender), book, model=model), book)
+            with OrderFlow(book, model=os.environ.get("MARLO_MODEL") or DEFAULT_MODEL) as flow:
+                return describe(flow.take(Message(o.text, o.sender)), book)
         if o.command == "list":
             return "\n".join(
                 f"{e.order_id:<8}{e.status:<10}{e.checked.status if e.checked else 'not checked':<14}"
@@ -67,9 +67,10 @@ def main(arguments: list[str]) -> str:
         if o.command == "show":
             return describe(book.get(o.order), book)
         try:
-            if o.command == "approve":
-                return result(book.approve(o.order, o.check, o.by, o.reason))
-            return result(book.reject(o.order, o.by, o.reason))
+            with OrderFlow(book) as flow:
+                if o.command == "approve":
+                    return result(flow.approve(o.order, o.check, o.by, o.reason))
+                return result(flow.reject(o.order, o.by, o.reason))
         except Changed as e:
             return f"{e}\n{describe(e.entry, book)}"
 
@@ -80,5 +81,5 @@ if __name__ == "__main__":
             stream.reconfigure(encoding="utf-8")  # Hindi on older Windows consoles
     try:
         print(main(sys.argv[1:]))
-    except (AlreadyDecided, CannotApprove, NotFound, NotSetUp, RecordsUnavailable, ValueError) as e:
+    except (AlreadyDecided, Busy, CannotApprove, NotFound, NotSetUp, RecordsUnavailable, ValueError) as e:
         sys.exit(str(e))

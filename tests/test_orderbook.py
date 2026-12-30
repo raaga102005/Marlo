@@ -16,7 +16,7 @@ from marlo.orderbook import INDIA, AlreadyDecided, CannotApprove, Changed, Order
 from marlo.reader import ReaderFailed
 from marlo.records import NotFound, RecordsUnavailable
 from marlo.records.build import BadData, build
-from marlo.run import take
+from marlo.flow import take
 
 SHARMA, SWEETS, KHAN, PATEL = (f"+91 00000 0000{n}" for n in (1, 2, 5, 6))
 STRANGER = "+91 00000 00099"

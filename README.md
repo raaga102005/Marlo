@@ -11,7 +11,8 @@ Indian wholesalers. It is built in 12 blocks: see [the block plan](docs/build-bl
 | 4. Checker | Built: all 70 open messages matched correctly |
 | 5. Order book | Built: approving twice creates one order and one invoice |
 | 6. Approval desk | Built: runs on your own computer, not online yet |
-| 7 to 12 | Not started |
+| 7. Order flow | Built: an order survives a restart while it waits, or halfway through a step |
+| 8 to 12 | Not started |
 
 ## Block 1: Shop records
 
@@ -272,7 +273,7 @@ python order_book.py approve ORD-1 --check 1 --by Asha
 
 1. `receive` gives the message an order number before the AI sees it, so a failure never loses it.
 2. `record_reading` and `record_check` keep what the AI read and what the Checker found.
-   `marlo/run.py` does these first two steps in one go.
+   The Order flow (block 7) runs these steps.
 3. A person approves, corrects or rejects. A correction is checked again and still needs approving.
 4. Approving saves the order, its lines, its draft invoice and the history line together, or none.
 
@@ -353,3 +354,48 @@ be found out or decided, and the whole history.
   on the desk.
 - Everyone who can open the page can choose any name, so keep it on your own computer or network and
   use made-up data until block 12 adds logins.
+
+## Block 7: Order flow
+
+Moves each order from one step to the next, and waits as long as a person needs. Made with LangGraph.
+The desk and `order_book.py` both use it, so there is nothing new to run, only
+`pip install -r requirements.txt` once more.
+
+```mermaid
+flowchart LR
+    message([Message]) --> read[Read, with AI] --> check[Check] --> person{{A person decides}}
+    read -- AI failed --> person
+    person -- try again --> read
+    person -- correct --> person
+    person -- ask the customer, note the answer --> person
+    person -- approve --> saved([Order and draft invoice])
+    person -- reject --> closed([Closed with a reason])
+```
+
+### Rules it keeps
+
+- Its place is on disk before each step starts. After a crash or restart, the desk finishes whatever was
+  cut off, without asking the AI twice for an answer it already has. Orders waiting for a person stay put.
+- A decision that was cut off is carried out once, with the name of the person who made it. Price, stock
+  and credit are still checked again, so a price that moved meanwhile sends the order back to a person.
+- If the Order book refuses a decision, the person is told and the order waits again. It is not retried
+  behind their back.
+- The Order book is the official record. The flow's own file, `data/shop-flow.db`, holds only where each
+  open order stands. If that file is lost, the places are worked out again from the Order book.
+- Only one window moves an order at a time. The next one waits up to ten seconds, then is told to try again.
+- Every path to a saved order goes through "a person decides".
+
+### Waiting for the customer
+
+For an order that needs an answer, press "Ask the customer" and write down what you asked. Marlo sends
+nothing: send the question yourself. The order moves down the list, and can still be decided. When the
+answer comes, note it, and it is shown beside the order. A person then puts it into the order. Marlo does
+not work out answers by itself.
+
+### Not here yet
+
+- The Investigator (block 8) and orders that pass without a person (block 9) join at `choose_path` in
+  `marlo/flow.py`. The 30-minute wait before a passed order is saved comes with block 9 too, because until
+  then no order passes.
+- LangGraph can send traces to LangSmith, an outside service. That is off unless you set
+  `LANGSMITH_TRACING` or `LANGCHAIN_TRACING_V2`. Leave them unset for real customers' orders.
