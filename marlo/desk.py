@@ -8,7 +8,10 @@ from marlo.checker import rupees
 from marlo.flow import take
 from marlo.forms import ASK, DECIDE, Draft, Form, FormItem, Message, Reply
 from marlo.investigator import ANSWER, Turn, make_investigator
+from marlo.followup import CALL, FIRM, GENTLE, WAIT, days
 from marlo.orderbook import MARLO, Entry, Event, OrderBook
+from marlo.payments import (APPROVED, BROKEN, DISPUTED, DRAFT, KEPT, NOTED, OPEN, PAUSED, PROMISED, REPLACED, SAYS_PAID,
+                            SENDING, SETTLED, Account, Note, PaymentEvent, Proposal)
 from marlo.reader import ReaderFailed
 from marlo.records import NotFound, ShopRecords
 from marlo.records.server import sqlite_server
@@ -241,6 +244,69 @@ def trust_step(event: TrustEvent, names: dict[str, str]) -> str:
         text += (f": {rupees(Decimal(d['limit']))} at risk, always a person from {rupees(Decimal(d['always_person']))}, "
                  f"{d['streak']} in a row, {d['wait_minutes']} minutes, one in {d['one_in']} checked")
     return text + (f": {event.reason}" if event.reason else "")
+
+
+# Payments (block 11)
+
+SAID = {  # what a person can write down
+    PROMISED: "They promised to pay", SAYS_PAID: "They say they have paid", DISPUTED: "They say a bill is wrong",
+    NOTED: "Something else worth knowing", PAUSED: "Do not remind them for a while",
+}
+
+
+def payment_badge(a: Account) -> tuple[str, str]:
+    state = a.reminder.state if a.reminder else None
+    if state == SENDING:
+        return "Was it sent?", "red"
+    if state == APPROVED:
+        return "Approved, not sent", "orange"
+    if a.hold:
+        return ("Up to date", "green") if not a.late else ("On hold", "gray")
+    return ("Reminder to read", "violet") if state == DRAFT else ("Late", "red")
+
+
+def late_line(a: Account) -> str:
+    bills = "1 late bill" if len(a.late) == 1 else f"{len(a.late)} late bills"
+    usual = a.usual_delay
+    habit = "" if usual is None else " They usually pay on time." if usual <= 0 else \
+        f" They usually pay {days(usual)} late."
+    return f"{bills}, the oldest {days(a.days_late)} late.{habit}"
+
+
+def approach_line(p: Proposal) -> str:
+    return {GENTLE: "Marlo suggests a friendly reminder", FIRM: "Marlo suggests a firmer reminder",
+            CALL: "Marlo suggests that you call them",
+            WAIT: f"Marlo suggests to wait until {p.wait_until:%d %b}" if p.wait_until else ""}[p.approach] \
+        if p.lookups else "Marlo's standard reminder"
+
+
+def note_line(note: Note) -> str:
+    text = {
+        PROMISED: lambda: f"Promised {rupees(note.amount)} by {note.until:%d %b}",
+        DISPUTED: lambda: f"Says {note.order_id} is wrong",
+        SAYS_PAID: lambda: "Says they have paid",
+        PAUSED: lambda: f"No reminder before {note.until:%d %b}",
+        NOTED: lambda: "Note",
+    }[note.kind]()
+    status = {KEPT: " (kept)", BROKEN: f" (not kept, {rupees(note.paid or Decimal(0))} came)", SETTLED: " (over)",
+              REPLACED: " (a newer promise replaced it)", OPEN: ""}[note.status]
+    return f"{note.at:%d %b}: {text}{status}" + (f". “{note.words}”" if note.words else "")
+
+
+def payment_step(event: PaymentEvent) -> str:
+    text = {
+        "drafted": "Marlo wrote a reminder",
+        "approved": f"{event.by} approved the reminder",
+        "sending": f"{event.by} pressed send",
+        "sent": f"Sent by {event.by}" + (" on WhatsApp" if event.detail.get("sent_as") else ""),
+        "send_failed": "It did not go out",
+        "dropped": f"{event.by} decided not to send it",
+        "settled": f"{event.by} marked a note as over",
+    }.get(event.action) or f"{SAID[event.action]}, noted by {event.by}"
+    if event.action == "drafted" and event.detail.get("model"):
+        text += f" ({event.detail['model']}, ${event.detail['cost_usd']})"
+    return text + (f": {event.reason}" if event.reason else "") + (
+        f": “{one_line(event.detail['text'], 700)}”" if event.action == "approved" else "")
 
 
 # Made-up messages to try the desk with. None of them calls the AI.

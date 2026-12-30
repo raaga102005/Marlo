@@ -15,7 +15,8 @@ Indian wholesalers. It is built in 12 blocks: see [the block plan](docs/build-bl
 | 8. Investigator | Built: suggests what an unclear order means, with the past orders behind it. Not yet scored with the AI |
 | 9. Trust | Built: small orders can pass for customers the owner picks, and one mistake ends that. The AI runs are still to do |
 | 10. Connections | Built: a voice note becomes a draft invoice in Tally. Tested against stand-ins only, not yet with real WhatsApp, Tally or AI |
-| 11 and 12 | Not started |
+| 11. Payment follow-up | Built: drafts reminders for late payments, and none leaves without a person. Not yet scored with the AI |
+| 12. Shops and logins | Not started |
 
 ## Block 1: Shop records
 
@@ -633,3 +634,61 @@ address.
 - Tally's stock and balances are compared, not taken over. An order cancelled after it went to Tally has to be deleted there
   by hand, and the desk says so.
 - Voice notes and photos stay in `data/shop-media` until you delete them.
+
+## Block 11: Payment follow-up
+
+Shows who is late with a payment, and drafts a reminder for a person to approve. It is the "Payments" page of the desk.
+
+### Run it
+
+Start the desk and open "Payments". "Suggest a reminder" asks the AI and needs the Gemini key from block 3. "Use the standard
+text" needs no AI. An older order book is brought up to date when the desk opens.
+
+### How a reminder gets to the customer
+
+1. Marlo suggests a friendly reminder, a firmer one, a phone call, or to wait, with what the records say as the reason.
+2. A person reads the words, changes them if they like, and approves them.
+3. "Open it in my WhatsApp" fills in the words in the person's own WhatsApp, and they press send there. If WhatsApp is
+   connected (block 10) and the customer wrote in the last 24 hours, Marlo can send it at the press of a button.
+
+### Who does what
+
+- **Plain code** decides who is late and for how much. Money paid on account goes to the oldest bills first.
+- **The AI** looks at how the customer usually pays, their promises and their disputes, at most five lookups. It picks the
+  approach and words the message, with empty places for the name, the bills and the amount. Plain code fills those in.
+- **A person** approves the exact words, and writes down what customers say.
+
+### Rules it keeps
+
+- Nothing can be sent without an approval with a person's name. What goes out is word for word what they approved, and once.
+- If a payment, a promise or a dispute comes in before it is sent, the reminder can no longer go out.
+- No reminder while a promised day has not passed, while they say they have paid, during a pause a person set, or within
+  three days of the last one. A bill in dispute is left out.
+- A firm tone needs a broken promise or a reminder that brought no payment. "Wait" needs a customer who usually pays late,
+  and ends on the day they usually pay. Anything the records do not bear out becomes a friendly reminder.
+- An AI message with a number, a discount, interest, a threat or a link in it is replaced by the standard text. This is a list
+  of words, so it does not catch everything. The person who approves is the real check.
+- The AI's record server is started for one customer and cannot answer about another. Names and phone numbers are not sent
+  to the AI, unless someone types a name into a note. Long numbers in notes are hidden.
+- If WhatsApp gives no clear answer, Marlo asks a person to look, and never sends a second time by itself.
+
+### Score it
+
+```
+python -m marlo.bench.late key
+python -m marlo.bench.late gentle
+python -m marlo.bench.late ai --pause 5
+```
+
+30 December 2026, 8 made-up cases, no AI asked yet: the answer key gets 8 of 8, so every right answer can be reached.
+Always being friendly gets 3 of 8. The run with `ai` is still to be done and takes about 16 to 50 calls.
+
+### Not here yet
+
+- **Payments are not entered on the desk.** They come from `data/kirana/payments.csv` and the build command. The desk shows the
+  date of the newest one, because a customer who paid after it still looks late.
+- WhatsApp allows a message later than 24 hours after the customer's last one only from a template Meta has approved. Marlo
+  has none, so those reminders go out from the person's own WhatsApp.
+- Reminders are written in simple Hindi in Latin letters. For another language, change the words before approving.
+- What a customer answers is written down by a person. A message that is not an order can be moved to "Payments" with one button.
+- The three days are `REST` in `marlo/payments.py`. There is no setting for it on the desk.

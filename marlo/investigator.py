@@ -10,7 +10,6 @@ whatever the records do not bear out, and words the evidence. What stays open be
 the customer. Nothing here can save or approve: a person decides about every suggestion.
 """
 
-import asyncio
 import json
 import os
 import sys
@@ -21,22 +20,21 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
-from mcp import Client, MCPError, StdioServerParameters
+from mcp import Client, StdioServerParameters
 
+from marlo.agent import ANSWER, MOST_LOOKUPS, Agent, Lookups, Turn, gemini, run
+from marlo.agent import AgentFailed as InvestigatorFailed
 from marlo.checker import in_kilos
 from marlo.forms import ASK, Draft, DraftLine, Investigation, NotSetUp, Suggestion
 from marlo.orderbook import Entry
-from marlo.reader import LONGEST_PAUSE, PAUSES, _TryAgain, call_gemini, model_and_prices, tokens
+from marlo.reader import _TryAgain
 from marlo.records import RecordsUnavailable
 from marlo.records.lookups import DATABASE
 from marlo.records.server import KINDS, MOST_ORDERS
 
-MOST_LOOKUPS = 5
 SAME_TIMES = 3  # this many orders in a row must agree before "what they always buy" counts
 TOOLS = ("find_product", "recent_orders", "check_stock", "get_price")  # all the agent may use
 RECORDS = "MARLO_RECORDS"  # which of KINDS to ask
-ANSWER = "answer"
-SECONDS = 30  # for one lookup
 LONGEST_QUESTION = 500
 
 INSTRUCTIONS = """\
@@ -95,31 +93,7 @@ ANSWER_TOOL = {
         "required": ["findings", "customer_id", "question"]}}
 
 
-class InvestigatorFailed(Exception):
-    """No usable answer. The order goes to a person without a suggestion."""
-
-
-@dataclass(frozen=True)
-class Turn:
-    """What the AI sent back: every step, to be sent again with the next question, and what it cost."""
-    steps: tuple[dict, ...]
-    input_tokens: int = 0
-    output_tokens: int = 0
-
-    @property
-    def calls(self) -> list[dict]:
-        return [s for s in self.steps if s["type"] == "function_call"]
-
-
-def ask_gemini(model: str, steps: list[dict], tools: list[dict], only: list[str] | None) -> Turn:
-    """The next turn of the agent. `only` names the tools it may use now, or None for all."""
-    choice = {"allowed_tools": {"mode": "any", "tools": only}} if only else "any"
-    reply = call_gemini(
-        model=model, system_instruction=INSTRUCTIONS, input=steps, tools=tools,
-        generation_config={"thinking_level": "low", "max_output_tokens": 8000, "tool_choice": choice})
-    # Thoughts go back exactly as they came, as the API asks when it stores nothing.
-    return Turn(tuple(s.model_dump(mode="json", exclude_none=True, by_alias=True) for s in reply.steps or ()),
-                *tokens(reply))
+ask_gemini = gemini(INSTRUCTIONS)
 
 
 # The order, as the agent sees it
@@ -177,48 +151,23 @@ def _case(entry: Entry, lines: list[Open], customers: tuple[str, ...]) -> str:
 
 # Looking things up
 
-class _Lookups:
-    """The shop's records over MCP, for the agent and for the code that checks it."""
+class _Lookups(Lookups):
+    """The shop's records, about these customers only."""
 
     def __init__(self, client: Client, customers: tuple[str, ...]):
-        self._client, self._customers = client, customers
-        self.done: list[str] = []         # what the agent looked up
+        super().__init__(client, TOOLS)
+        self._customers = customers
         self.seen: dict[str, dict] = {}   # every order it was shown
         self.seen_by: dict[str, str] = {}  # and whose it is
 
-    async def tools(self) -> list[dict]:
-        offered = {t.name: t for t in (await self._client.list_tools()).tools}
-        if missing := set(TOOLS) - set(offered):
-            raise RecordsUnavailable(f"The records server does not offer {', '.join(sorted(missing))}")
-        return [{"type": "function", "name": name, "description": offered[name].description or "",
-                 "parameters": offered[name].input_schema} for name in TOOLS]
-
-    async def ask(self, name: str, **values) -> dict:
-        reply = await self._client.call_tool(name, values, read_timeout_seconds=SECONDS)
-        if reply.is_error:
-            return {"error": " ".join(getattr(c, "text", "") for c in reply.content)}
-        answer = reply.structured_content
-        if not isinstance(answer, dict):
-            raise RecordsUnavailable(f"{name} gave no usable answer")
-        if "unavailable" in answer:
-            raise RecordsUnavailable(answer["unavailable"])
-        return answer
-
-    async def for_agent(self, call: dict) -> dict:
-        """Run one lookup the agent asked for, if it may. A refusal counts as a lookup too."""
-        name, values = call["name"], call.get("arguments") or {}
-        if len(self.done) >= MOST_LOOKUPS:
-            return {"error": f"No lookups left. Call {ANSWER} now."}
-        self.done.append(f"{name}({', '.join(str(v) for v in values.values())})"[:200])
-        if name not in TOOLS:
-            return {"error": f"There is no tool {name}."}
+    def refused(self, name: str, values: dict) -> str | None:
         if name == "recent_orders" and values.get("customer_id") not in self._customers:
-            return {"error": "You may only look at this customer's orders."}
-        answer = await self.ask(name, **values)
+            return "You may only look at this customer's orders."
+
+    def saw(self, name: str, values: dict, answer: dict) -> None:
         for order in answer.get("orders", ()):
             self.seen[order["order_id"]] = order
             self.seen_by[order["order_id"]] = values["customer_id"]
-        return answer
 
     async def history(self, customer_id: str) -> list[dict]:
         answer = await self.ask("recent_orders", customer_id=customer_id, limit=MOST_ORDERS)
@@ -442,61 +391,14 @@ def make_investigator(model: str | None = None, ask: Callable[..., Turn] = ask_g
         customers = _customers(entry)
         if not customers:  # nobody's past orders to look at, so there is nothing for an agent to do
             return Investigation(Suggestion(None, (), _plain_question(entry)))
-        name, *prices = model_and_prices(model)
-        cost = Decimal(0)
-
-        def turn(steps: list[dict], tools: list[dict], only: list[str] | None) -> tuple[Turn, dict | None]:
-            """The agent's next move, and its answer if this was one. Three tries, as in the Reader."""
-            nonlocal cost
-            why = None
-            for pause in (*PAUSES, None):
-                try:
-                    move = ask(name, steps, tools, only)
-                    cost += (move.input_tokens * prices[0] + move.output_tokens * prices[1]) / 1_000_000
-                    if not move.calls:
-                        raise _TryAgain("the AI neither looked anything up nor answered")
-                    answers = [c for c in move.calls if c["name"] == ANSWER]
-                    return move, _usable(answers[0].get("arguments")) if answers else None
-                except _TryAgain as e:
-                    why = e
-                    if pause is not None:
-                        sleep(min(max(pause, e.pause), LONGEST_PAUSE))
-            raise InvestigatorFailed(str(why)) from why
+        agent = Agent(model, ask, ANSWER_TOOL, _usable, sleep)
 
         async def work() -> Suggestion:
             async with Client(server or records_server(None, database, shop_id)) as client:
                 looked, lines = _Lookups(client, customers), _open_lines(entry)
-                tools = [*await looked.tools(), ANSWER_TOOL]
-                steps = [{"type": "user_input", "content": [
-                    {"type": "text", "text": _case(entry, lines, customers)}]}]
-                while True:  # ends: every turn without an answer uses up at least one lookup
-                    if len(looked.done) >= MOST_LOOKUPS:
-                        move, answer = turn(steps, tools, [ANSWER])
-                        if answer is None:
-                            raise InvestigatorFailed("The AI gave no answer after its last lookup")
-                    else:
-                        move, answer = turn(steps, tools, None)
-                    if answer is not None:
-                        return await _suggest(entry, answer, lines, customers, looked)
-                    steps += move.steps
-                    for call in move.calls:
-                        found = await looked.for_agent(call)
-                        steps.append({"type": "function_result", "call_id": call["id"], "name": call["name"],
-                                      "result": [{"type": "text", "text": json.dumps(found, ensure_ascii=False)}]})
+                answer = await agent.answer(_case(entry, lines, customers), looked)
+                return await _suggest(entry, answer, lines, customers, looked)
 
-        try:
-            return Investigation(asyncio.run(work()), cost)
-        except BaseExceptionGroup as group:  # the MCP client wraps what went wrong inside it
-            raise _first(group) from group
-        except (MCPError, OSError) as e:
-            raise RecordsUnavailable(f"The records server did not answer: {e}") from e
+        return Investigation(run(work()), agent.cost)
 
     return investigate
-
-
-def _first(error: BaseException) -> BaseException:
-    while isinstance(error, BaseExceptionGroup):
-        error = error.exceptions[0]
-    if isinstance(error, (MCPError, OSError)):
-        return RecordsUnavailable(f"The records server did not answer: {error}")
-    return error

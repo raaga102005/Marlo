@@ -98,7 +98,7 @@ def _has_book(database: Path) -> bool:
             version = db.execute("PRAGMA user_version").fetchone()[0]
     except sqlite3.Error as e:
         raise BadData(f"{database} cannot be read, and may hold saved orders. Move it away first: {e}") from e
-    if version not in (0, 1, 2, 3, 4):
+    if version not in (0, 1, 2, 3, 4, 5):
         raise BadData(f"{database} was made by a newer Marlo")
     return version > 0
 
@@ -144,7 +144,10 @@ def _upgrade(database: Path) -> None:
                     db.execute(f"ALTER TABLE requests ADD COLUMN {column} TEXT")
                 for name in ("requests_source", "inbox"):
                     db.execute(tables[name])
-                db.execute("PRAGMA user_version = 4")
+            if version < 5:
+                for name in ("payment_events", "payment_events_never_change", "payment_events_never_go"):
+                    db.execute(tables[name])
+                db.execute("PRAGMA user_version = 5")
             db.execute("COMMIT")
         except sqlite3.Error as e:
             if db.in_transaction:
@@ -207,7 +210,7 @@ def ensure(database: Path = DATABASE) -> None:
     """Build the shop on first use, and bring an older one up to date. Else leave it alone."""
     if database.exists():
         with closing(sqlite3.connect(database)) as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] >= 4:
+            if db.execute("PRAGMA user_version").fetchone()[0] >= 5:
                 return
     build(database=database)
 

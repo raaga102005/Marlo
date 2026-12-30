@@ -233,4 +233,22 @@ CREATE TABLE inbox (
     PRIMARY KEY (shop_id, source)
 ) STRICT;
 
-PRAGMA user_version = 4;  -- 0 is from before the Order book, 1 before the Approval desk, 2 before Trust, 3 before Connections
+-- What customers said about paying, and every reminder: written, approved by whom, sent (block 11).
+CREATE TABLE payment_events (
+    payment_event_id INTEGER PRIMARY KEY,
+    shop_id     TEXT NOT NULL REFERENCES shops,
+    at          TEXT NOT NULL,
+    action      TEXT NOT NULL,
+    by          TEXT NOT NULL,                       -- a person's name, or 'Marlo'
+    customer_id TEXT NOT NULL,
+    reason      TEXT,                                -- the customer's words, or what went wrong
+    detail      TEXT NOT NULL
+) STRICT;
+
+CREATE TRIGGER payment_events_never_change BEFORE UPDATE ON payment_events
+BEGIN SELECT RAISE(ABORT, 'history cannot be changed'); END;
+CREATE TRIGGER payment_events_never_go BEFORE DELETE ON payment_events
+BEGIN SELECT RAISE(ABORT, 'history cannot be deleted'); END;
+
+-- 0 is from before the Order book, 1 before the Approval desk, 2 before Trust, 3 before Connections, 4 before Payments
+PRAGMA user_version = 5;
