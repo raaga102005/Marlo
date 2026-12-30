@@ -251,6 +251,10 @@ have reasons to stop as well, and all of them are listed.
 all 70 fully right, including the "10kg wala" one the Reader was marked down for. The matching was
 built with these messages in view, so the fair score is the one on the 30 hidden messages.
 
+A live run the same day, with one new Gemini call per message, gave the same: 70 of 70 fully right,
+with no missed mistakes, at $0.0006 a message and typically 3 seconds. The Reader alone scored 69 of
+70 again, with the same one caught.
+
 Each letter of each product name was also changed, dropped, doubled or swapped, about 204,000 typos.
 84% matched nothing, so a person would ask. 16% found the right product. 36 found a wrong one, nearly
 all because the typo is itself another word the shop uses ("chini" to "chili").
