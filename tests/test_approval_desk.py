@@ -590,3 +590,20 @@ def test_a_message_about_a_payment_can_be_noted(book):
     at = ok(at.selectbox(key=f"said {BALAJI} 0 kind").set_value("noted").run())
     press(at, "keep note")
     assert book.payments.account(BALAJI).notes[0].words == "Kal payment kar dunga"
+
+
+def test_a_payment_is_recorded_on_the_desk_and_taken_back(book):
+    at, form = payer(), f"paid {BALAJI} 0"
+    at.number_input(key=f"{form} amount").set_value(38660)
+    at.selectbox(key=f"{form} method").set_value("UPI")
+    at = press(at, "record payment")
+    assert "still owes ₹0, and nothing is late" in said(at) and not book.payments.account(BALAJI).late
+    at = press(at, "undo DESK-1")
+    assert book.payments.account(BALAJI).owed == 38660
+    assert "recorded a payment" in " ".join(m.value for m in at.markdown)
+
+
+def test_someone_who_is_not_late_can_be_opened_to_record_a_payment(book):
+    at = start(view="payments")
+    at = ok(at.selectbox(key="other payer").set_value("sharma-kirana").run())
+    assert "record payment" in keys(at)

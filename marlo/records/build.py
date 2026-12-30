@@ -14,7 +14,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from .lookups import DATABASE
+from .lookups import DATABASE, DESK
 
 SHOP_FOLDER = DATABASE.with_name("kirana")
 SCHEMA = Path(__file__).with_name("schema.sql")
@@ -169,7 +169,12 @@ def _swap(draft: Path, database: Path) -> None:
                        "AND n.shop_id = deliveries.shop_id AND n.product_id = deliveries.product_id)")
             for table in TABLES:
                 own = f"WHERE NOT {BOOKED.format('main.')}" if table in ("orders", "order_items") else ""
-                db.execute(f"DELETE FROM main.{table} {own}")
+                if table == "payments":  # those recorded on the desk stay, and are not counted again from the CSV
+                    db.execute(f"DELETE FROM main.payments WHERE payment_id NOT LIKE '{DESK}%'")
+                    own = ("n WHERE NOT EXISTS (SELECT 1 FROM main.payments m WHERE (m.shop_id, m.customer_id, m.paid_on, "
+                           "m.amount_paise) = (n.shop_id, n.customer_id, n.paid_on, n.amount_paise))")
+                else:
+                    db.execute(f"DELETE FROM main.{table} {own}")
                 db.execute(f"INSERT INTO main.{table} SELECT * FROM new.{table} {own} ORDER BY rowid")
             # Saved orders are newer than the CSV's, and lookups use row order within a day.
             db.execute(f"UPDATE main.orders SET rowid = rowid + (SELECT max(rowid) FROM main.orders) "

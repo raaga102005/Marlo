@@ -672,6 +672,16 @@ text" needs no AI. An older order book is brought up to date when the desk opens
   to the AI, unless someone types a name into a note. Long numbers in notes are hidden.
 - If WhatsApp gives no clear answer, Marlo asks a person to look, and never sends a second time by itself.
 
+### When a customer pays
+
+Open the customer under "Payments", then "They paid". Without a bill, the money goes to the oldest bills first. It counts at once,
+for their credit too, and can be taken back if it was a mistake or a cheque did not clear.
+
+- The desk shows the date of the newest payment, because a customer who paid after it still looks late.
+- Payments recorded on the desk survive a rebuild. If `data/kirana/payments.csv` later has the same customer, day and amount, it
+  is counted once. With another day or amount it counts as a second payment, so enter each payment in one place.
+- For the same reason, the desk refuses a second payment of the same amount from one customer on one day. Record the sum.
+
 ### Score it
 
 ```
@@ -685,8 +695,6 @@ Always being friendly gets 3 of 8. The run with `ai` is still to be done and tak
 
 ### Not here yet
 
-- **Payments are not entered on the desk.** They come from `data/kirana/payments.csv` and the build command. The desk shows the
-  date of the newest one, because a customer who paid after it still looks late.
 - WhatsApp allows a message later than 24 hours after the customer's last one only from a template Meta has approved. Marlo
   has none, so those reminders go out from the person's own WhatsApp.
 - Reminders are written in simple Hindi in Latin letters. For another language, change the words before approving.

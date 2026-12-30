@@ -9,7 +9,8 @@ Plain code only. Which bills are late and for how much is counted from the shop'
 reminder come from marlo/followup.py. No reminder leaves without a person: sending needs an approval with their name,
 for exactly these words, and the bills must still be as they were.
 
-Payments themselves are not entered here. They come from the shop's records (payments.csv).
+Payments come from the shop's records (payments.csv), and a person can record one here with `receive`. A rebuild keeps
+those, and leaves out a row of the spreadsheet that is the same payment.
 """
 
 import json
@@ -23,7 +24,7 @@ from typing import TYPE_CHECKING
 from marlo.checker import rupees
 from marlo.people import MARLO, person, reason
 from marlo.records import ShopRecords
-from marlo.records.lookups import Customer
+from marlo.records.lookups import DESK, Customer, Payment
 
 if TYPE_CHECKING:
     from marlo.orderbook import OrderBook
@@ -34,6 +35,7 @@ FEWEST = 3      # and with fewer than this there is none
 LONGEST_PAUSE = 60  # days
 
 PROMISED, DISPUTED, SAYS_PAID, NOTED, PAUSED = "promised", "disputed", "says_paid", "noted", "paused"
+METHODS = ("UPI", "cash", "bank", "cheque")
 NOTES = (PROMISED, DISPUTED, SAYS_PAID, NOTED, PAUSED)
 OPEN, KEPT, BROKEN, REPLACED, SETTLED = "open", "kept", "broken", "replaced", "settled"
 
@@ -111,7 +113,7 @@ class Reminder:
 class PaymentEvent:
     event_id: int
     at: datetime
-    action: str  # one of NOTES or STANDS, or "settled"
+    action: str  # one of NOTES or STANDS, or "settled", "received" or "receive_undone"
     by: str
     customer_id: str
     reason: str | None
@@ -352,6 +354,51 @@ class Payments:
                 raise ValueError("There is no such note")
             if found.status in (OPEN, BROKEN):  # a promise can also turn out to be noted by mistake
                 self._event(customer_id, SETTLED, by, (words or "").strip() or None, note=int(note_id[2:]))
+        return self.account(customer_id)
+
+    # Payments that a person records
+
+    def recorded(self, customer_id: str) -> list[Payment]:
+        """Those recorded on the desk, newest first."""
+        return [p for p in self._book.shop.payment_history(customer_id).payments if p.payment_id.startswith(DESK)]
+
+    def receive(self, customer_id: str, amount: Decimal, paid_on: date, method: str, by: str,
+                order_id: str | None = None) -> Account:
+        """The customer has paid. Without an order number it goes to the oldest bills first."""
+        by = person(by)
+        if not amount or amount <= 0 or amount * 100 != int(amount * 100):
+            raise ValueError("Write down how much they paid")
+        if paid_on is None or not self.today - timedelta(365) <= paid_on <= self.today:
+            raise ValueError("The day they paid must be today or earlier, and within a year")
+        if method not in METHODS:
+            raise ValueError("Choose how they paid")
+        with self._book._saving():
+            now = self.account(customer_id)
+            if order_id is not None and order_id not in {b.order_id for b in now.bills}:
+                raise ValueError("This bill is not open any more. Choose another, or none")
+            if twin := next((p for p in self._book.shop.payment_history(customer_id).payments
+                             if (p.paid_on, p.amount) == (paid_on, amount)), None):
+                raise ValueError(f"{rupees(amount)} from {paid_on:%d %b} is in the records already, as {twin.payment_id}. "
+                                 "Nothing was saved.")
+            [(count,)] = self._book._rows("SELECT count(*) FROM payment_events WHERE shop_id = :shop AND action = 'received'")
+            id_ = f"{DESK}{count + 1}"  # these events are never deleted, so no number comes twice
+            self._book._add("payments", payment_id=id_, paid_on=paid_on.isoformat(), customer_id=customer_id,
+                            order_id=order_id, amount_paise=int(amount * 100), method=method)
+            self._event(customer_id, "received", by, payment=id_, amount=str(amount), paid_on=paid_on.isoformat(),
+                        method=method, order_id=order_id)
+            for note in now.notes:
+                if note.kind == SAYS_PAID and note.status == OPEN:  # someone has looked, and it is there
+                    self._event(customer_id, SETTLED, by, f"Payment {id_} was recorded", note=int(note.note_id[2:]))
+        return self.account(customer_id)
+
+    def undo_receive(self, customer_id: str, payment_id: str, by: str) -> Account:
+        """It was recorded by mistake, or a cheque did not clear."""
+        by = person(by)
+        with self._book._saving():
+            if payment_id not in {p.payment_id for p in self.recorded(customer_id)}:
+                raise ValueError("Only a payment recorded on the desk can be taken back, and this one is not there")
+            self._book._rows("DELETE FROM payments WHERE shop_id = :shop AND payment_id = :id", id=payment_id)
+            self._event(customer_id, "receive_undone", by, payment=payment_id)
         return self.account(customer_id)
 
     # Reminders
