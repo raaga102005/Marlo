@@ -84,10 +84,21 @@ def _check(place: Place, runtime: Runtime[Run]) -> Place:
 
 
 def choose_path(entry: Entry) -> str:
-    """Where a checked order goes. Until block 9 exists, every order ends up with a person."""
+    """Where a checked order goes. Only a clear one is weighed for passing without a person."""
     if entry.status != "waiting":
         return END
-    return INVESTIGATE if entry.checked.status == "unclear" else PERSON
+    return {"unclear": INVESTIGATE, "clear": "choose"}.get(entry.checked.status, PERSON)
+
+
+def _choose(place: Place, runtime: Runtime[Run]) -> Place:
+    """Let Trust (block 9) decide. An order that may pass still pauses, so that a person can stop it."""
+    book = runtime.context.book
+    entry = book.get(place["order_id"])
+    if entry.status != "waiting":
+        return {"next": END}
+    if entry.check_number == 1:  # else a person is already on it
+        book.choose(entry.order_id)
+    return {"next": PERSON}
 
 
 def _investigate(place: Place, runtime: Runtime[Run]) -> Place:
@@ -108,7 +119,7 @@ def _investigate(place: Place, runtime: Runtime[Run]) -> Place:
 
 
 def _person_decides(place: Place) -> Command:
-    """Only asks. LangGraph runs a paused step again from its first line, so nothing is saved here."""
+    """Only asks. For an order in its wait, the clock may answer instead (`release`). LangGraph runs a paused step again from its first line, so nothing is saved here."""
     answer = interrupt({"order_id": place["order_id"]})
     return Command(update={"answer": answer}, goto=answer["action"])
 
@@ -132,7 +143,7 @@ def _act(place: Place, runtime: Runtime[Run]) -> Place:
     return {"answer": None, "next": END if done else PERSON}
 
 
-ACTIONS = ("approve", "correct", "reject", "ask_customer", "customer_replied")  # methods of the Order book
+ACTIONS = ("approve", "correct", "reject", "ask_customer", "customer_replied", "stop_hold", "save_alone")  # methods of the Order book
 
 
 def _graph() -> StateGraph:
@@ -140,11 +151,13 @@ def _graph() -> StateGraph:
     graph.add_node("read", _read)
     graph.add_node("check", _check)
     graph.add_node(INVESTIGATE, _investigate)
+    graph.add_node("choose", _choose)
     graph.add_node(PERSON, _person_decides, destinations=("read", *ACTIONS))
     graph.add_edge(START, "read")
     graph.add_conditional_edges("read", lambda p: p["next"], ["check", PERSON, END])
-    graph.add_conditional_edges("check", lambda p: p["next"], [INVESTIGATE, PERSON, END])
+    graph.add_conditional_edges("check", lambda p: p["next"], [INVESTIGATE, "choose", PERSON, END])
     graph.add_conditional_edges(INVESTIGATE, lambda p: p["next"], [PERSON, END])
+    graph.add_conditional_edges("choose", lambda p: p["next"], [PERSON, END])
     for action in ACTIONS:
         graph.add_node(action, _act)
         graph.add_conditional_edges(action, lambda p: p["next"], [PERSON, END])
@@ -201,8 +214,13 @@ class OrderFlow:
         return self._answer("correct", order_id, draft=plain, by=by, reason=reason,
                             marlos_mistake=marlos_mistake, check_number=check_number)
 
-    def reject(self, order_id: str, by: str, reason: str, check_number: int | None = None) -> Decision:
-        return self._answer("reject", order_id, by=by, reason=reason, check_number=check_number)
+    def reject(self, order_id: str, by: str, reason: str, check_number: int | None = None,
+               marlos_mistake: bool = False) -> Decision:
+        return self._answer("reject", order_id, by=by, reason=reason, check_number=check_number,
+                            marlos_mistake=marlos_mistake)
+
+    def stop_hold(self, order_id: str, by: str) -> Entry:
+        return self._answer("stop_hold", order_id, by=by)
 
     def ask_customer(self, order_id: str, question: str, by: str, check_number: int | None = None) -> Entry:
         return self._answer("ask_customer", order_id, question=question, by=by, check_number=check_number)
@@ -230,6 +248,23 @@ class OrderFlow:
             except Busy:  # not cut off: another window is working on it
                 pass
         return moved
+
+    def release(self) -> list[Entry]:
+        """Finish every order whose wait is over: saved, or sent to a person. Something has to call this:
+        the desk does while it is open. Late is safe, because everything is checked again."""
+        done = []
+        for entry in self.book.entries("waiting"):
+            if entry.held_until is None or entry.held_until > self.book.time():
+                continue
+            try:
+                with self._alone(entry.order_id, wait=0):
+                    self._settle(entry.order_id)
+                    if self.book.get(entry.order_id).held_until:
+                        self._go(entry.order_id, Command(resume={"action": "save_alone", "order_id": entry.order_id}))
+                        done.append(self.book.get(entry.order_id))
+            except (AlreadyDecided, Busy):  # a person is on it right now
+                pass
+        return done
 
     # How an order moves
 

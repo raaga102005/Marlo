@@ -1,0 +1,97 @@
+﻿message_id,order_id,sender,text,prepared_answer
+P01,LT-1100,+91 00000 00001,"2 bori cheeni, 1 bori chakki atta, 1 peti fortune oil aur 1 bori tata namak","2 | bori | cheeni
+1 | bori | chakki atta
+1 | peti | fortune oil
+1 | bori | tata namak"
+P02,LT-1092,+91 00000 00001,"भैया 2 बोरी चीनी, 2 बोरी चक्की आटा, 17 किलो अरहर दाल, 1 पेटी fortune oil, 1 पेटी parle g 5 wala","2 | बोरी | चीनी
+2 | बोरी | चक्की आटा
+17 | किलो | अरहर दाल
+1 | पेटी | fortune oil
+1 | पेटी | parle g 5 wala"
+P03,LT-1080,+91 00000 00001,1 bori cheeni 15 kilo arhar 2 peti fortune tel 1 peti parle g chota bhej do,"1 | bori | cheeni
+15 | kilo | arhar
+2 | peti | fortune tel
+1 | peti | parle g chota"
+P04,LT-1076,+91 00000 00001,"1 bori chinni, 2 peti fortune oil, 1 bori namak","1 | bori | chinni
+2 | peti | fortune oil
+1 | bori | namak"
+P05,LT-1064,+91 00000 00001,"1 bori cheeni, 11 kg dal, 2 peti fortune oil, 1 peti parle g chota","1 | bori | cheeni
+11 | kg | dal
+2 | peti | fortune oil
+1 | peti | parle g chota"
+P06,LT-1097,+91 00000 00002,"5 bori cheeni, 2 bori maida, 2 katta besan, 3 peti dalda, 1 peti amul ghee. Shaadi ka order hai","5 | bori | cheeni
+2 | bori | maida
+2 | katta | besan
+3 | peti | dalda
+1 | peti | amul ghee"
+P07,LT-1087,+91 00000 00002,"चीनी 5 बोरी, मैदा 3 बोरी, बेसन 2 कट्टा, अमूल घी 1 पेटी","5 | बोरी | चीनी
+3 | बोरी | मैदा
+2 | कट्टा | बेसन
+1 | पेटी | अमूल घी"
+P08,LT-1077,+91 00000 00002,4 bori shakkar 2 peti dalda 1 peti amul ghee,"4 | bori | shakkar
+2 | peti | dalda
+1 | peti | amul ghee"
+P09,LT-1093,+91 00000 00003,"2 katta basmati, 11 packet red label, 2 peti maggi, 1 bori cheeni","2 | katta | basmati
+11 | packet | red label
+2 | peti | maggi
+1 | bori | cheeni"
+P10,LT-1082,+91 00000 00003,"1 katta basmati chawal, 10 pkt red label chai, 1 peti maggi, 12 pkt surf excel","1 | katta | basmati chawal
+10 | pkt | red label chai
+1 | peti | maggi
+12 | pkt | surf excel"
+P11,LT-1069,+91 00000 00003,basmati do katta aur red label ke 12 packet,"2 | katta | basmati
+12 | packet | red label"
+P12,LT-1060,+91 00000 00003,"1 katta basmati, 2 peti maggi, 8 packet surf, 1 bori cheeni","1 | katta | basmati
+2 | peti | maggi
+8 | packet | surf
+1 | bori | cheeni"
+P13,LT-1088,+91 00000 00004,"10 packet aashirvaad atta 10kg, 16 kg moong dal, 4 dozen lifebuoy","10 | packet | aashirvaad atta 10kg
+16 | kg | moong dal
+4 | dozen | lifebuoy"
+P14,LT-1073,+91 00000 00004,"आशीर्वाद आटा 10 किलो 5 पैकेट, lifebuoy 3 दर्जन","5 | पैकेट | आशीर्वाद आटा 10 किलो
+3 | दर्जन | lifebuoy"
+P15,LT-1096,+91 00000 00005,"parmal 1 bori, masoor dal 20 kg, haldi 3 kg","1 | bori | parmal
+20 | kg | masoor dal
+3 | kg | haldi"
+P16,LT-1084,+91 00000 00005,"1 bori parmal chawal, 1 katta basmati, 25 kilo lal dal, 5 kilo haldi","1 | bori | parmal chawal
+1 | katta | basmati
+25 | kilo | lal dal
+5 | kilo | haldi"
+P17,LT-1063,+91 00000 00005,"parmal do bori, haldi 4 kilo, lal mirch 4 kilo","2 | bori | parmal
+4 | kilo | haldi
+4 | kilo | lal mirch"
+P18,LT-1086,+91 00000 00006,"3 quintal sugar, 4 quintal parmal rice, 3 tin soyabean oil","3 | quintal | sugar
+4 | quintal | parmal rice
+3 | tin | soyabean oil"
+P19,LT-1039,+91 00000 00006,Need 3 quintal sugar and 1 sack peanuts,"3 | quintal | sugar
+1 | sack | peanuts"
+P20,LT-1101,+91 00000 00007,2 bori chakki atta aur sarson tel tin 2,"2 | bori | chakki atta
+2 | ? | sarson tel tin"
+P21,LT-1090,+91 00000 00007,"chakki atta 3 bori, mustard oil 1 tin, basmati 2 katta","3 | bori | chakki atta
+1 | tin | mustard oil
+2 | katta | basmati"
+P22,LT-1075,+91 00000 00007,3 bori khula atta 1 katta basmati,"3 | bori | khula atta
+1 | katta | basmati"
+P23,LT-1102,+91 00000 00008,"besan 2 katta, lal mirch 4 kilo","2 | katta | besan
+4 | kilo | lal mirch"
+P24,LT-1083,+91 00000 00008,"3 katta besan, refined tel 5 tin, lal mirch 4 kg","3 | katta | besan
+5 | tin | refined tel
+4 | kg | lal mirch"
+P25,LT-1099,+91 00000 00009,"6 kilo khuli chai, 16 kilo cheeni, 68 packet parle g 5 wala","6 | kilo | khuli chai
+16 | kilo | cheeni
+68 | packet | parle g 5 wala"
+P26,LT-1089,+91 00000 00009,"khuli chai patti 4 kg, parle g chota 83 packet","4 | kg | khuli chai patti
+83 | packet | parle g chota"
+P27,LT-1066,+91 00000 00009,4 kilo khuli chai aur 18 kilo shakkar,"4 | kilo | khuli chai
+18 | kilo | shakkar"
+P28,LT-1091,+91 00000 00010,"2 peti maggi, 1 peti surf excel, 6 pkt tata gold, 1 peti parle g 10 wala, 2 peti fortune oil","2 | peti | maggi
+1 | peti | surf excel
+6 | pkt | tata gold
+1 | peti | parle g 10 wala"
+P29,LT-1094,+91 00000 00011,"cheeni 25 kilo, chakki atta 44 kilo","25 | kilo | cheeni
+44 | kilo | chakki atta"
+P30,LT-1062,+91 00000 00011,"23 kg cheeni, 10 kg chana dal, 19 packet wheel","28 | kg | cheeni
+10 | kg | chana dal
+19 | packet | wheel"
+P31,,+91 00000 00003,"5000 rupay bhej diye hain, dekh lena",not an order
+P32,,+91 00000 00009,Bhaiya kal dukaan khuli hai kya?,not an order

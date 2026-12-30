@@ -17,7 +17,9 @@ from threading import Lock
 
 import streamlit as st
 
-from marlo import desk, reader
+from marlo import desk, practice, reader
+from marlo.bench.cases import BadCases
+from marlo.bench.scoring import CAUGHT, CORRECT, MISSED
 from marlo.checker import rupees
 from marlo.desk import plain
 from marlo.flow import Busy, OrderFlow
@@ -27,9 +29,11 @@ from marlo.orderbook import AlreadyDecided, CannotApprove, Changed, Decision, En
 from marlo.records import NotFound, RecordsUnavailable
 from marlo.records.build import BadData, build
 from marlo.records.lookups import DATABASE
+from marlo.trust import ASK_WHEN_RISKY, HIGHEST, LEVELS, Settings
 
 state = st.session_state
-VIEWS = {"decide": "To decide", "deliver": "To deliver", "closed": "Closed", "add": "Add a message"}
+VIEWS = {"decide": "To decide", "deliver": "To deliver", "closed": "Closed", "add": "Add a message",
+         "trust": "Trust"}
 MOST_SHOWN = 100
 
 
@@ -47,7 +51,7 @@ def make_ready(path: Path) -> None:
     with one_at_a_time():
         if path.exists():
             with closing(sqlite3.connect(path)) as db:
-                if db.execute("PRAGMA user_version").fetchone()[0] >= 2:
+                if db.execute("PRAGMA user_version").fetchone()[0] >= 3:
                     return
         build(database=path)
 
@@ -71,6 +75,29 @@ def a_flow(book: OrderBook) -> OrderFlow:
 
 def say(kind: str, text: str) -> None:
     state.setdefault("said", []).append((kind, text))
+
+
+def release(book: OrderBook) -> bool:
+    """Save the orders whose wait is over, and say so."""
+    if not any(e.held_until and e.held_until <= book.time() for e in book.entries("waiting")):
+        return False
+    with a_flow(book) as flow:
+        done = flow.release()
+    for entry in done:
+        if entry.unchecked:
+            say("info", f"Marlo saved {entry.order_id}, {rupees(entry.checked.total)}. It is under "
+                        f"“{VIEWS['deliver']}”, and can still be cancelled there.")
+        else:
+            say("warning", f"Marlo did not save {entry.order_id} by itself. It needs your decision.")
+    return bool(done)
+
+
+@st.fragment(run_every=60)
+def watch_the_clock() -> None:
+    """Looks once a minute while the page is open. The rest of the page is redrawn only if something was saved."""
+    with OrderBook(database=database()) as book:
+        if release(book):
+            st.rerun()
 
 
 def open_order(order_id: str | None) -> None:
@@ -122,9 +149,40 @@ def reason_from(key: str) -> str:
     return f"{picked}. {note}" if note else picked
 
 
-def reject(order_id: str, check_number: int, by: str, reason: str | None = None) -> None:
-    ask_flow(lambda flow: flow.reject(order_id, by, reason or reason_from(f"reject {order_id}"), check_number),
+def reject(order_id: str, check_number: int, by: str, sure: bool) -> None:
+    """`sure`: Marlo took the message for a complete order, so "Not an order" is its mistake."""
+    ask_flow(lambda flow: flow.reject(order_id, by, reason_from(f"reject {order_id}"), check_number,
+                                      sure and state.get(f"reject {order_id}") == desk.NOT_AN_ORDER),
              lambda d: f"{order_id} closed without an order.")
+
+
+def stop_hold(order_id: str, by: str) -> None:
+    ask_flow(lambda flow: flow.stop_hold(order_id, by), lambda entry: f"{order_id} now waits for your decision.")
+
+
+def close_not_an_order(order_id: str, check_number: int, by: str) -> None:
+    """Marlo was right that this is no order."""
+    ask_flow(lambda flow: flow.reject(order_id, by, desk.NOT_AN_ORDER, check_number),
+             lambda d: f"{order_id} closed without an order.")
+
+
+def ask_trust(do, done: str) -> None:
+    ask_book(lambda book: do(book.trust), lambda _: done)
+
+
+def change_settings(by: str) -> None:
+    def change(trust):
+        trust.change_settings(Settings(**{name: state[f"set {name}"] for name in (
+            "limit", "always_person", "streak", "wait_minutes", "one_in")}), by)
+    ask_trust(change, "The new limits count from now on.")
+
+
+def show_example_report() -> None:
+    try:
+        with OrderBook(database=database()) as book:
+            practice.practise(book, None, practice.PREPARED)
+    except (BadCases, RecordsUnavailable) as e:
+        say("error", str(e))
 
 
 def deliver(order_id: str, by: str) -> None:
@@ -138,7 +196,8 @@ def undo_delivery(order_id: str, by: str) -> None:
 
 
 def cancel(order_id: str, by: str) -> None:
-    ask_book(lambda book: book.cancel(order_id, by, reason_from(f"cancel {order_id}")),
+    ask_book(lambda book: book.cancel(order_id, by, reason_from(f"cancel {order_id}"),
+                                      state.get(f"cancel {order_id}") == desk.MARLO_WRONG),
              lambda d: f"{order_id} cancelled. Its stock and credit are free again.")
 
 
@@ -309,6 +368,26 @@ def suggestion(entry: Entry, book: OrderBook, by: str | None) -> None:
                   args=(entry.order_id, entry.check_number, by, found.draft, found.question))
 
 
+def path(entry: Entry, book: OrderBook, by: str | None) -> None:
+    """Why this order waits for a person, or when Marlo saves it without one."""
+    if entry.held_until:
+        with st.container(border=True):
+            st.markdown(f"**Marlo saves this order at {entry.held_until:%H:%M} unless someone steps in**")
+            why = [e.reason for e in book.history(entry.order_id) if e.action == "held"][-1]
+            st.caption(plain(why))
+            st.button("Stop, I will decide", key=f"stop {entry.order_id}", on_click=stop_hold, disabled=not by,
+                      args=(entry.order_id, by))
+        return
+    why = [e.reason for e in book.history(entry.order_id)
+           if e.action in ("sent_to_person", "changed") or e.action == "hold_ended" and e.by == "Marlo"]
+    if why:
+        st.info(plain(f"Why Marlo asks you: {why[-1]}"))
+    if entry.checked and entry.checked.customer_id and entry.checked.total:
+        record = book.trust.record(entry.checked.customer_id)
+        st.caption(plain(f"Rupees at risk: {rupees(record.risk(entry.checked.total))}, a {record.chance} chance of a "
+                         f"mistake, from {record.orders} checked orders"))
+
+
 def talk(entry: Entry, by: str | None) -> None:
     """The question the customer still has to answer, or the answer."""
     if entry.reply:
@@ -324,6 +403,7 @@ def talk(entry: Entry, by: str | None) -> None:
 def decide(entry: Entry, book: OrderBook, by: str | None) -> None:
     id_, checked = entry.order_id, entry.checked
     status = desk.needs(entry)
+    path(entry, book, by)
     talk(entry, by)
     suggestion(entry, book, by)
     if status in ("clear", "stopped"):
@@ -338,8 +418,8 @@ def decide(entry: Entry, book: OrderBook, by: str | None) -> None:
                   on_click=approve, args=(id_, entry.check_number, by),
                   disabled=not by or checked.customer_id is None)
     elif status == "not an order":
-        st.button("Close, it is not an order", type="primary", key=f"close {id_}", on_click=reject, disabled=not by,
-                  args=(id_, entry.check_number, by, desk.NOT_AN_ORDER))
+        st.button("Close, it is not an order", type="primary", key=f"close {id_}", on_click=close_not_an_order,
+                  disabled=not by, args=(id_, entry.check_number, by))
     elif status == "not read":
         st.warning("Marlo has not read this message. Type the order in, or let Marlo try again.")
         if st.button("Let Marlo try again", key=f"again {id_}"):
@@ -362,7 +442,7 @@ def decide(entry: Entry, book: OrderBook, by: str | None) -> None:
         with st.expander("Reject this order"):
             reason_boxes(f"reject {id_}", desk.REJECTIONS)
             st.button("Reject", key=f"reject button {id_}", on_click=reject, disabled=not by,
-                      args=(id_, entry.check_number, by))
+                      args=(id_, entry.check_number, by, status in ("clear", "stopped")))
 
 
 def after_approval(entry: Entry, by: str | None) -> None:
@@ -402,6 +482,9 @@ def order_page(entry: Entry, book: OrderBook, by: str | None) -> None:
         credit(entry, book)
         if entry.status == "waiting":
             problems(entry)
+    if entry.unchecked:
+        st.info("Marlo saved this order, and nobody checked it. If something is wrong, report it below, so that Marlo "
+                "asks about every order of this customer again.")
     if entry.status not in ("waiting", "rejected"):
         st.markdown(plain(desk.invoice_line(entry, book)))
     if not by:
@@ -466,6 +549,98 @@ def add_page(book: OrderBook) -> None:
         st.rerun()
 
 
+def practice_report(book: OrderBook, by: str | None, accepted: int | None) -> None:
+    report = book.trust.latest_report()
+    st.subheader("Practice report", anchor=False)
+    if report is None:
+        st.markdown("Marlo reads the shop's past messages, and its answers are compared with the orders the shop "
+                    "recorded. Nothing is ordered or sent.")
+        st.caption("To make one with the AI, run: python -m marlo.practice")
+        st.button("Show an example, without AI", key="example report", on_click=show_example_report)
+        return
+    st.caption(plain(f"Report {report.report_id}, {report.at:%d %b %Y, %H:%M}. {len(report.rows)} past messages, read "
+                     f"by: {report.read_by}"))
+    if report.read_by == practice.PREPARED:
+        st.warning("This is an example. The answers were prepared beforehand, so it says nothing about how good the "
+                   "AI is. For a real one, run: python -m marlo.practice")
+    for verdict, title in ((CORRECT, "right"), (CAUGHT, "wrong or unsure, and Marlo would have asked"),
+                           (MISSED, "wrong, and nobody would have been warned")):
+        rows = report.having(verdict)
+        with st.expander(f"**{len(rows)}** {title}"):
+            for row in rows:
+                st.markdown(f"**{plain(row['message_id'])}** {plain(desk.one_line(row['text'], 300))}")
+                worth = f"{row['order_id']}, {rupees(Decimal(row['total']))}: " if row["order_id"] else ""
+                words = f"The shop recorded {worth}{'; '.join(row['recorded']) or 'no order'}."
+                if row["problems"]:
+                    words += f" Marlo read: {'; '.join(row['marlo']) or 'no order'}."
+                st.caption(plain(words))
+    if accepted == report.report_id:
+        st.success("Accepted. A person still approves every order, until you move a customer up below.")
+    else:
+        st.button("Accept this report", type="primary", key="accept report", disabled=not by,
+                  on_click=ask_trust, args=(lambda trust: trust.accept_report(report.report_id, by),
+                                            "Report accepted. Every customer is now at level 1, ask always."))
+
+
+def trust_page(book: OrderBook, by: str | None) -> None:
+    now, records = book.trust.state(), book.trust.records()
+    customers = {c.customer_id: c.name for c in book.shop.list_customers()}
+    trusted = [name for id_, name in customers.items() if now.level(id_) == ASK_WHEN_RISKY]
+    s = now.settings
+    if now.stopped:
+        st.warning("**Switched off.** Marlo saves nothing without a person.")
+        st.button("Switch it on again", key="allow", disabled=not by, on_click=ask_trust,
+                  args=(lambda trust: trust.allow(by), "Switched on. Every customer has the level they had before."))
+    elif trusted:
+        st.info(plain(f"Marlo may save small orders of {', '.join(trusted)} without a person."))
+        st.button("Switch it off for everyone", type="primary", key="stop all", disabled=not by, on_click=ask_trust,
+                  args=(lambda trust: trust.stop(by), "Switched off. Every order goes to a person now."))
+    else:
+        st.info("Marlo saves nothing without a person. That changes only when the owner moves a customer up below.")
+    if not by:
+        st.caption("Choose your name at the top to change anything here.")
+
+    practice_report(book, by, now.accepted)
+
+    st.subheader("Customers", anchor=False)
+    known = [id_ for id_ in customers if id_ in records]
+    for id_ in sorted(known, key=lambda id_: (-now.level(id_), -records[id_].streak)):
+        record, level = records[id_], now.level(id_)
+        with st.container(border=True, key=f"trust {id_}"):
+            with st.container(horizontal=True, vertical_alignment="center"):
+                st.markdown(f"**{plain(customers[id_])}**", width="content")
+                st.badge(f"{level}. {LEVELS[level]}", color="green" if level == ASK_WHEN_RISKY else "gray")
+                st.space("stretch")
+                if level == ASK_WHEN_RISKY:
+                    st.button("Ask me about every order", key=f"lower {id_}", disabled=not by, on_click=ask_trust,
+                              args=(lambda trust, id_=id_: trust.lower_level(id_, by, "Lowered by hand."),
+                                    f"{customers[id_]} is back at level 1."))
+                elif book.trust.why_not_raise(id_) is None:
+                    st.button("Let small orders pass", type="primary", key=f"raise {id_}", disabled=not by,
+                              on_click=ask_trust, args=(lambda trust, id_=id_: trust.raise_level(id_, by),
+                                                        f"Small orders of {customers[id_]} can now pass."))
+            st.caption(plain(desk.trust_line(id_, record, now)))
+    rest = [name for id_, name in customers.items() if id_ not in records]
+    if rest:
+        st.caption(plain(f"No checked orders in Marlo yet: {', '.join(rest)}"))
+
+    with st.expander("The limits"):
+        st.caption("Only the owner can change these. All five are starting guesses.")
+        st.number_input("Most rupees at risk in an order nobody checks", 0, 5_000, int(s.limit), key="set limit")
+        st.number_input("Orders of this value or more always go to a person (₹)", 0, int(HIGHEST), int(s.always_person),
+                        step=1000, key="set always_person")
+        st.number_input("Checked orders in a row without a mistake, before a customer can move up", 5, 1_000, s.streak,
+                        key="set streak")
+        st.number_input("Minutes before Marlo saves a passed order", 5, 1_440, s.wait_minutes, key="set wait_minutes")
+        st.number_input("One in how many passed orders a person checks anyway", 1, 50, s.one_in, key="set one_in")
+        st.button("Save the limits", key="save limits", disabled=not by, on_click=change_settings, args=(by,))
+    steps = book.trust.history()
+    if steps:
+        with st.expander("History"):
+            st.markdown("\n".join(f"- {plain(f'{e.at:%d %b, %H:%M}')} · {plain(desk.trust_step(e, customers))}"
+                                  for e in steps))
+
+
 def page(book: OrderBook) -> None:
     left, right = st.columns([3, 2], vertical_alignment="bottom")
     left.title("Approval desk", anchor=False)
@@ -473,8 +648,10 @@ def page(book: OrderBook) -> None:
     by = right.selectbox("You are", list(staff), index=None, format_func=staff.get, key="you",
                          bind="query-params", placeholder="Choose your name")
 
+    release(book)
     everything = book.entries()
-    groups = {"decide": desk.queue([e for e in everything if e.status == "waiting"]),
+    groups = {"decide": desk.queue([e for e in everything if e.status == "waiting"],
+                                        book.trust.records()),
               "deliver": [e for e in everything if e.status == "approved"],
               "closed": [e for e in reversed(everything) if e.status in ("delivered", "cancelled", "rejected")]}
     view = st.segmented_control(
@@ -487,6 +664,8 @@ def page(book: OrderBook) -> None:
         order_page(book.get(state.order), book, by)
     elif view == "add":
         add_page(book)
+    elif view == "trust":
+        trust_page(book, by)
     elif groups[view]:
         order_list(groups[view], book)
     elif everything:
@@ -505,5 +684,6 @@ try:
     catch_up(database())
     with OrderBook(database=database()) as the_book:
         page(the_book)
+    watch_the_clock()
 except (RecordsUnavailable, BadData, sqlite3.Error) as error:
     st.error(plain(f"The shop's records cannot be read, so nothing can be decided now. {error}"))

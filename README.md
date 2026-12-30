@@ -13,7 +13,8 @@ Indian wholesalers. It is built in 12 blocks: see [the block plan](docs/build-bl
 | 6. Approval desk | Built: runs on your own computer, not online yet |
 | 7. Order flow | Built: an order survives a restart while it waits, or halfway through a step |
 | 8. Investigator | Built: suggests what an unclear order means, with the past orders behind it. Not yet scored with the AI |
-| 9 to 12 | Not started |
+| 9. Trust | Built: small orders can pass for customers the owner picks, and one mistake ends that. The AI runs are still to do |
+| 10 to 12 | Not started |
 
 ## Block 1: Shop records
 
@@ -217,7 +218,7 @@ an order a person corrected, or one about to be saved, at today's stock and cred
 | Unclear | A product, quantity, unit or customer is missing or could be several things. Someone has to ask |
 | Stopped | Everything is known, but only a person may let it through: over the credit limit, not enough stock, a first order, an unknown phone number, or a message naming a different customer |
 
-"Clear" is not "approved". Until block 9 every order still goes to a person. An unclear order can
+"Clear" is not "approved". Only block 9 can let a clear order pass without a person. An unclear order can
 have reasons to stop as well, and all of them are listed.
 
 ### How names are matched
@@ -365,6 +366,9 @@ The desk and `order_book.py` both use it, so there is nothing new to run, only
 ```mermaid
 flowchart LR
     message([Message]) --> read[Read, with AI] --> check[Check] --> person{{A person decides}}
+    check -- clear --> trust[Weigh the risk] -- a person must look --> person
+    trust -- may pass --> wait[Wait 30 minutes] -- nobody stepped in --> saved
+    wait -- anyone steps in, or anything changed --> person
     check -- unclear --> look[Look at past orders, with AI] --> person
     read -- AI failed --> person
     person -- try again --> read
@@ -385,7 +389,7 @@ flowchart LR
 - The Order book is the official record. The flow's own file, `data/shop-flow.db`, holds only where each
   open order stands. If that file is lost, the places are worked out again from the Order book.
 - Only one window moves an order at a time. The next one waits up to ten seconds, then is told to try again.
-- Every path to a saved order goes through "a person decides".
+- Every path to a saved order goes through "a person decides", or through the wait of block 9.
 
 ### Waiting for the customer
 
@@ -396,8 +400,6 @@ not work out the customer's answers by itself.
 
 ### Not here yet
 
-- Orders that pass without a person (block 9) join at `choose_path` in `marlo/flow.py`. The 30-minute wait before a passed order is saved comes with block 9 too, because until
-  then no order passes.
 - LangGraph can send traces to LangSmith, an outside service. That is off unless you set
   `LANGSMITH_TRACING` or `LANGCHAIN_TRACING_V2`. Leave them unset for real customers' orders.
 
@@ -465,3 +467,81 @@ database, and the spreadsheets do not hold orders approved in Marlo.
 The first line shows that the 20 right answers can be reached from the records and pass the checks. It
 says nothing about how good the AI is. The second shows what a guesser scores. The run with `ai` is still
 to be done and takes about 40 to 120 calls.
+
+## Block 9: Trust
+
+Decides which orders Marlo may save without a person, one customer at a time. Plain code only: the AI has
+no say in it. **Out of the box nothing passes.** That starts only when the owner moves a customer up.
+
+### How a customer moves
+
+| Level | What happens to their orders | How it changes |
+| --- | --- | --- |
+| 0. Practice | A person approves all | Up when the owner accepts a practice report |
+| 1. Ask always | A person approves all | Up when the owner says so, after 20 checked orders in a row without a mistake |
+| 2. Ask when risky | Small ones pass, after a wait | Back to level 1 at once after any mistake of Marlo's, or by hand |
+
+### When an order passes
+
+Rupees at risk = order value × (mistakes + 1) ÷ (checked orders + 2), counted from this customer's own
+orders in Marlo. An order passes only if all of this is true:
+
+- The customer is at level 2, and the Checker found nothing to ask or decide. So never an order over the
+  credit limit, short of stock, from a new customer or number, or a possible duplicate.
+- At most ₹50 at risk, and worth less than ₹10,000. The second number can never be set above ₹50,000.
+- Every price is the one this customer paid last time, and the message has no word about prices or payments.
+- No other message from the customer is open.
+- It was not drawn for a check. One in ten is, at random, so that mistakes are found.
+
+It then waits 30 minutes under "To decide", marked "Marlo will save it". Anyone can stop, change or approve it. If
+a new message comes from the customer, or a price, the stock or a limit changes, it goes to a person instead.
+
+### How to switch it off
+
+"Trust" on the desk, then "Switch it off for everyone", or `python order_book.py stop --by "Asha Agrawal"`.
+Orders still waiting go to a person too. Anyone can switch it off, but only the owner can switch it on. The
+five numbers above are under "The limits" on the same page.
+
+### What counts
+
+- Only orders a person approved without changing them count for Marlo. Orders it saved alone do not, or it
+  would be vouching for itself.
+- A mistake counts whenever someone says "Marlo got it wrong": in a correction, a cancellation or a report after
+  delivery. So does rejecting something Marlo took for a complete order as "Not an order". It counts for the customer
+  Marlo picked and for the right one.
+- Corrections for other reasons, such as a customer changing their mind, count neither way.
+
+With 20 clean orders the biggest order that passes is ₹1,100. The smallest past order of the made-up shop is
+₹1,454, and the middle one ₹7,840, which needs 155 clean orders at a limit of ₹50. So the owner will want to look at
+that limit.
+
+### Practice report
+
+```
+python -m marlo.practice --prepared
+python -m marlo.practice
+```
+
+Marlo reads the shop's past messages and its answers are compared with the orders the shop recorded. Nothing is
+ordered. Each figure opens to the messages behind it. `data/practice/past_messages.csv` has 32 made-up messages,
+30 of them for orders in `data/kirana/orders.csv`. With `--prepared`, no AI is asked: the answers are in the file,
+with four problems planted, to show what a report looks like. It says nothing about the AI.
+
+### Comparing AI models
+
+`python -m marlo.bench.compare --pause 5` scores the three models in `PRICES` on the 70 open messages. That is at
+least 210 calls. A model that runs out of calls gets no score.
+
+### Good to know
+
+- Something has to look at the clock. The desk does while it is open in a browser. If it is closed, orders are
+  saved when it is next opened, or by `python order_book.py release`. Never early, and always checked again.
+- "Owner" is the role in `staff.csv`. Names are chosen and not logged in until block 12, so this stops mistakes, not
+  someone who means harm.
+- Twenty or even forty clean orders can still hide a real error rate of several percent. The desk always shows how
+  many orders are behind a score.
+
+### Still to do
+
+No AI was asked for this block. A practice report with the AI takes at least 32 calls, the comparison of three models
+at least 210.

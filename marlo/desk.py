@@ -8,10 +8,11 @@ from marlo.checker import rupees
 from marlo.flow import take
 from marlo.forms import ASK, DECIDE, Draft, Form, FormItem, Message, Reply
 from marlo.investigator import ANSWER, Turn, make_investigator
-from marlo.orderbook import Entry, Event, OrderBook
+from marlo.orderbook import MARLO, Entry, Event, OrderBook
 from marlo.reader import ReaderFailed
 from marlo.records import NotFound, ShopRecords
 from marlo.records.server import sqlite_server
+from marlo.trust import LEVELS, Record, State, TrustEvent
 
 # Why a person changed an order, and whether that counts as Marlo's mistake in block 9.
 FOUND_OUT = "The message was unclear, and I found out"
@@ -27,13 +28,15 @@ TOOK_SUGGESTION = "Used Marlo's suggestion"
 NOT_AN_ORDER = "Not an order"
 REJECTIONS = (NOT_AN_ORDER, "The customer called it off", "Duplicate of another order", "We cannot supply it",
               "Credit not allowed", "Another reason")
-CANCELLATIONS = ("The customer called it off", "We cannot supply it", "Approved by mistake", "Another reason")
+MARLO_WRONG = "Marlo got it wrong"
+CANCELLATIONS = ("The customer called it off", MARLO_WRONG, "We cannot supply it", "Approved by mistake", "Another reason")
 MISTAKES = {"Marlo got it wrong": True, "We did, or the customer did": False}
 
 BADGES = {  # what the list says about an order, and its colour
     "not read": ("Type it in", "red"),
     "unclear": ("Needs an answer", "violet"),
     "asked": ("Waiting for the customer", "yellow"),
+    "held": ("Marlo will save it", "blue"),
     "stopped": ("Check first", "orange"),
     "clear": ("Ready to approve", "green"),
     "not an order": ("Not an order", "gray"),
@@ -70,6 +73,8 @@ def number(value: Decimal) -> str:
 
 def standing(entry: Entry) -> str:
     """A key of BADGES: the decision, or what a waiting order is waiting for."""
+    if entry.held_until:
+        return "held"
     return "asked" if entry.status == "waiting" and entry.question else needs(entry)
 
 
@@ -80,28 +85,36 @@ def needs(entry: Entry) -> str:
     return entry.checked.status if entry.checked else "not read"
 
 
-def queue(entries: list[Entry]) -> list[Entry]:
-    """Waiting orders in the order to look at them: value unknown, then most rupees, then the rest.
+def queue(entries: list[Entry], records: dict[str, Record] | None = None) -> list[Entry]:
+    """Waiting orders in the order to look at them: value unknown, then most rupees at risk, then the rest.
 
-    Orders waiting for a customer come after those a person can work on now.
-
-    Block 9 puts the chance of a mistake into this. Until then every order counts as equally likely
-    to be wrong, so the biggest one has the most rupees at risk.
+    Orders waiting for a customer come after those a person can work on now, and orders that Marlo will
+    save by itself after those. Without `records`, every customer counts as new.
     """
+    def risk(entry: Entry) -> Decimal:
+        checked = entry.checked
+        return (records or {}).get(checked.customer_id, Record()).risk(checked.total) if checked else Decimal(0)
+
     def key(entry: Entry):
         checked = entry.checked
         if checked and not checked.is_order:
-            return 3, Decimal(0)
+            return 4, Decimal(0)
+        if entry.held_until:
+            return 3, -risk(entry)
         if entry.question:
-            return 2, -(checked.total if checked else Decimal(0))
-        return (1, -checked.total) if checked and checked.total else (0, Decimal(0))
+            return 2, -risk(entry)
+        return (1, -risk(entry)) if checked and checked.total else (0, Decimal(0))
     return sorted(entries, key=key)
 
 
 def headline(entry: Entry) -> str | None:
     """The first thing to know about a waiting order, for the list."""
+    if entry.unchecked:
+        return "Saved by Marlo, nobody checked it"
     if entry.status != "waiting":
         return None
+    if entry.held_until:
+        return f"Marlo saves it at {entry.held_until:%H:%M} unless someone steps in"
     if entry.question or entry.reply:
         return one_line(f"Asked: {entry.question}" if entry.question else f"The customer answered: {entry.reply}")
     if not entry.checked:
@@ -145,11 +158,14 @@ def step(event: Event) -> str:
         "checked": "Checked against the shop's records",
         "investigated": "Marlo looked for what it means",
         "investigation_failed": "Marlo could not look for what it means",
+        "held": "Marlo may save this one without a person, after a wait",
+        "sent_to_person": "Sent to a person",
+        "hold_ended": "Not saved without a person" if event.by == MARLO else f"{event.by} stopped Marlo from saving it",
         "asked": f"{event.by} asked the customer",
         "replied": f"The customer answered, noted by {event.by}",
         "corrected": f"Changed by {event.by}",
         "changed": "Not approved, because something had changed",
-        "approved": f"Approved by {event.by}",
+        "approved": "Saved by Marlo without a person" if event.by == MARLO else f"Approved by {event.by}",
         "rejected": f"Rejected by {event.by}",
         "delivered": f"Marked delivered by {event.by}",
         "delivery_undone": f"Delivery undone by {event.by}",
@@ -172,6 +188,37 @@ def step(event: Event) -> str:
     if detail.get("accepted"):
         text += ". Accepted: " + " ".join(detail["accepted"])
     return text
+
+
+# Trust (block 9)
+
+def trust_line(customer_id: str, record: Record, state: State) -> str:
+    """One customer's standing in a sentence or two."""
+    orders = "1 checked order" if record.orders == 1 else f"{record.orders} checked orders"
+    text = f"{orders}, {record.mistakes or 'no'} mistake{'' if record.mistakes == 1 else 's'}."
+    largest, needed = rupees(record.largest(state.settings)), state.settings.streak
+    if state.level(customer_id) == 2:
+        return f"{text} Marlo may save orders up to {largest}."
+    if record.streak < needed:
+        return f"{text} {record.streak} of the {needed} in a row without a mistake that are needed to move up."
+    return f"{text} Ready to move up: orders up to {largest} could then pass."
+
+
+def trust_step(event: TrustEvent, names: dict[str, str]) -> str:
+    who = names.get(event.customer_id, event.customer_id)
+    text = {
+        "settings_changed": f"{event.by} changed the limits",
+        "stopped": f"{event.by} switched off saving without a person",
+        "allowed": f"{event.by} switched saving without a person on again",
+        "report_accepted": f"{event.by} accepted practice report {(event.detail or {}).get('report_id')}",
+        "raised": f"{event.by} moved {who} up to level 2, {LEVELS[2].lower()}",
+        "lowered": f"{who} went back to level 1, {LEVELS[1].lower()}",
+    }.get(event.action, event.action)
+    if event.action == "settings_changed":
+        d = event.detail
+        text += (f": {rupees(Decimal(d['limit']))} at risk, always a person from {rupees(Decimal(d['always_person']))}, "
+                 f"{d['streak']} in a row, {d['wait_minutes']} minutes, one in {d['one_in']} checked")
+    return text + (f": {event.reason}" if event.reason else "")
 
 
 # Made-up messages to try the desk with. None of them calls the AI.
