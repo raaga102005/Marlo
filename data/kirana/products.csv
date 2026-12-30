@@ -1,0 +1,43 @@
+﻿shop_id,product_id,name,name_hi,category,base_unit,stock
+kirana,sugar,Sugar,चीनी,Staples,kg,1800
+kirana,rice-basmati,Basmati Rice,बासमती चावल,Rice,kg,750
+kirana,rice-parmal,Parmal Rice,परमल चावल,Rice,kg,2500
+kirana,rice-tukda,Broken Basmati Rice,बासमती टुकड़ा चावल,Rice,kg,400
+kirana,dal-toor,Toor Dal,तूर दाल,Dal,kg,600
+kirana,dal-moong,Moong Dal,मूंग दाल,Dal,kg,450
+kirana,dal-chana,Chana Dal,चना दाल,Dal,kg,700
+kirana,dal-masoor,Masoor Dal,मसूर दाल,Dal,kg,500
+kirana,dal-urad,Urad Dal,उड़द दाल,Dal,kg,350
+kirana,chana-kabuli,Kabuli Chana,काबुली चना,Dal,kg,300
+kirana,chana-kala,Kala Chana,काला चना,Dal,kg,400
+kirana,rajma,Rajma,राजमा,Dal,kg,275
+kirana,atta-loose,Chakki Atta (loose),चक्की आटा,Flour,kg,1500
+kirana,atta-aashirvaad-10,Aashirvaad Atta 10 kg,आशीर्वाद आटा 10 किलो,Flour,packet,90
+kirana,atta-aashirvaad-5,Aashirvaad Atta 5 kg,आशीर्वाद आटा 5 किलो,Flour,packet,120
+kirana,maida,Maida,मैदा,Flour,kg,900
+kirana,sooji,Sooji,सूजी,Flour,kg,350
+kirana,besan,Besan,बेसन,Flour,kg,75
+kirana,poha,Poha,पोहा,Staples,kg,250
+kirana,salt-tata,Tata Salt 1 kg,टाटा नमक 1 किलो,Staples,packet,700
+kirana,gur,Jaggery,गुड़,Staples,kg,260
+kirana,peanuts,Peanuts,मूंगफली,Staples,kg,200
+kirana,oil-soya-1l,Fortune Soyabean Oil 1 L,फॉर्च्यून सोयाबीन तेल 1 लीटर,Oil and ghee,packet,360
+kirana,oil-mustard-1l,Fortune Mustard Oil 1 L,फॉर्च्यून सरसों तेल 1 लीटर,Oil and ghee,bottle,240
+kirana,oil-soya-tin,Soyabean Oil 15 kg Tin,सोयाबीन तेल 15 किलो टिन,Oil and ghee,tin,40
+kirana,oil-mustard-tin,Mustard Oil 15 kg Tin,सरसों तेल 15 किलो टिन,Oil and ghee,tin,25
+kirana,vanaspati-1l,Dalda Vanaspati 1 L,डालडा वनस्पति 1 लीटर,Oil and ghee,packet,180
+kirana,ghee-amul-1l,Amul Ghee 1 L,अमूल घी 1 लीटर,Oil and ghee,packet,0
+kirana,ghee-gowardhan-1l,Gowardhan Ghee 1 L,गोवर्धन घी 1 लीटर,Oil and ghee,packet,96
+kirana,haldi,Turmeric Powder,हल्दी पाउडर,Spices,kg,125
+kirana,mirch,Red Chilli Powder,लाल मिर्च पाउडर,Spices,kg,100
+kirana,dhaniya,Coriander Powder,धनिया पाउडर,Spices,kg,100
+kirana,jeera,Cumin Seeds,जीरा,Spices,kg,80
+kirana,tea-red-label-500,Red Label Tea 500 g,रेड लेबल चाय 500 ग्राम,Tea and snacks,packet,144
+kirana,tea-tata-gold-500,Tata Tea Gold 500 g,टाटा टी गोल्ड 500 ग्राम,Tea and snacks,packet,96
+kirana,tea-loose,Loose Tea,खुली चाय पत्ती,Tea and snacks,kg,150
+kirana,parle-g-5,Parle-G Rs 5 Pack,पारले जी ₹5,Tea and snacks,packet,4320
+kirana,parle-g-10,Parle-G Rs 10 Pack,पारले जी ₹10,Tea and snacks,packet,2160
+kirana,maggi-70,Maggi Noodles 70 g,मैगी 70 ग्राम,Tea and snacks,packet,1920
+kirana,surf-excel-1kg,Surf Excel Powder 1 kg,सर्फ एक्सेल 1 किलो,Soap and detergent,packet,120
+kirana,wheel-1kg,Wheel Powder 1 kg,व्हील पाउडर 1 किलो,Soap and detergent,packet,300
+kirana,lifebuoy-100,Lifebuoy Soap 100 g,लाइफबॉय साबुन 100 ग्राम,Soap and detergent,piece,432

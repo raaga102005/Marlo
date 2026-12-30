@@ -1,0 +1,13 @@
+﻿shop_id,customer_id,name,contact,phone,area,credit_limit_rupees,credit_days
+kirana,sharma-kirana,Sharma Kirana Store,Rakesh Sharma,+91 00000 00001,Vijay Nagar,60000,15
+kirana,sharma-sweets,Sharma Sweets,Mohan Sharma,+91 00000 00002,Sarafa,90000,10
+kirana,gupta-general,Gupta General Store,Anil Gupta,+91 00000 00003,Rajwada,50000,15
+kirana,verma-provision,Verma Provision Store,Sunita Verma,+91 00000 00004,Palasia,40000,15
+kirana,khan-kirana,Khan Kirana,Imran Khan,+91 00000 00005,Khajrana,45000,10
+kirana,patel-traders,Patel Traders,Jignesh Patel,+91 00000 00006,Dewas Naka,150000,21
+kirana,annapurna-hotel,Annapurna Hotel,Suresh Yadav,+91 00000 00007,Bhawarkua,70000,7
+kirana,jain-namkeen,Jain Namkeen Bhandar,Vikas Jain,+91 00000 00008,Chhappan Dukan,80000,15
+kirana,mishra-tea,Mishra Tea Stall,Ramesh Mishra,+91 00000 00009,Geeta Bhawan,10000,7
+kirana,balaji-mart,Balaji Mini Mart,Deepak Soni,+91 00000 00010,Annapurna Road,35000,15
+kirana,yadav-store,Yadav Store,Pooja Yadav,+91 00000 00011,Rau,15000,10
+kirana,new-morning,New Morning Mart,Farah Ansari,+91 00000 00012,Scheme 54,20000,7
