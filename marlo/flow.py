@@ -16,6 +16,7 @@ import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Any, TypedDict
 
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -24,8 +25,9 @@ from langgraph.runtime import Runtime
 from langgraph.types import Command, interrupt
 
 from marlo.checker import check
-from marlo.forms import Draft, DraftLine, Investigation, Message, NotSetUp, Reply
+from marlo.forms import Draft, DraftLine, Investigation, Media, Message, NotSetUp, Reply
 from marlo.orderbook import AlreadyDecided, CannotApprove, Changed, Decision, Entry, OrderBook, WrongStep
+from marlo.listener import Heard, listen
 from marlo.reader import read
 from marlo.records import NotFound, RecordsUnavailable
 
@@ -50,6 +52,7 @@ class Run:
     book: OrderBook
     reader: Callable[[Message], Reply]
     model: str | None
+    listener: Callable[[Path, Media], Heard]
     investigator: Callable[[Entry], Investigation] | None = None
     result: Any = None
     error: Exception | None = None
@@ -65,6 +68,9 @@ def _read(place: Place, runtime: Runtime[Run]) -> Place:
     if entry.checked or entry.form:  # done before a crash
         return {"next": "check"}
     try:
+        if entry.message.media and entry.heard is None:
+            found = run.listener(run.book.media, entry.message.media)
+            entry = run.book.record_heard(id_, found.text, run.model, found.cost_usd)
         reply = run.reader(entry.message)
     except Exception as e:  # whatever went wrong with the AI, a person can type the order in
         if isinstance(e, NotSetUp):  # no message can be read until someone fixes it, so say so
@@ -108,7 +114,8 @@ def _investigate(place: Place, runtime: Runtime[Run]) -> Place:
     if entry.status != "waiting":
         return {"next": END}
     tried = any(e.action in ("investigated", "investigation_failed") for e in run.book.history(id_))
-    if run.investigator and not tried and entry.check_number == 1:  # else a person is already on it
+    unheard = any(p.kind == "not_heard" for p in entry.checked.problems)  # past orders cannot tell what was said
+    if run.investigator and not tried and not unheard and entry.check_number == 1:  # else a person is already on it
         try:
             found = run.investigator(entry)
         except Exception as e:  # a suggestion is a help, so the order never waits for one
@@ -166,9 +173,11 @@ def _graph() -> StateGraph:
 
 class OrderFlow:
     def __init__(self, book: OrderBook, reader: Callable[[Message], Reply] = read, model: str | None = None,
-                 investigator: Callable[[Entry], Investigation] | None = None):
+                 investigator: Callable[[Entry], Investigation] | None = None,
+                 listener: Callable[[Path, Media], Heard] = listen):
         """Without an `investigator`, unclear orders go to a person with no suggestion."""
         self.book, self._reader, self._model, self._investigator = book, reader, model, investigator
+        self._listener = listener
         path = book.database.with_name(f"{book.database.stem}-flow.db")
         self._locks = path.with_suffix(".locks")
         try:
@@ -195,9 +204,15 @@ class OrderFlow:
 
     # What people and messages can do
 
-    def take(self, message: Message) -> Entry:
-        """A new message. It is saved first, so nothing that goes wrong later can lose it."""
-        id_ = self.book.receive(message).order_id
+    def take(self, message: Message, source: str | None = None) -> Entry:
+        """A new message. It is saved first, so nothing that goes wrong later can lose it.
+
+        With `source`, its number where it came from, the same message makes only one order.
+        """
+        known = source and self.book.from_source(source)
+        id_ = self.book.receive(message, source).order_id
+        if known:  # `catch_up` finishes it if it was cut off
+            return self.book.get(id_)
         with self._alone(id_):
             self._forget(id_)  # a place left over from an order book that is gone
             self._go(id_, {"order_id": id_})
@@ -222,11 +237,15 @@ class OrderFlow:
     def stop_hold(self, order_id: str, by: str) -> Entry:
         return self._answer("stop_hold", order_id, by=by)
 
-    def ask_customer(self, order_id: str, question: str, by: str, check_number: int | None = None) -> Entry:
-        return self._answer("ask_customer", order_id, question=question, by=by, check_number=check_number)
+    def ask_customer(self, order_id: str, question: str, by: str, check_number: int | None = None,
+                     sent_as: str | None = None) -> Entry:
+        return self._answer("ask_customer", order_id, question=question, by=by, check_number=check_number,
+                            sent_as=sent_as)
 
-    def customer_replied(self, order_id: str, reply: str, by: str) -> Entry:
-        return self._answer("customer_replied", order_id, reply=reply, by=by)
+    def customer_replied(self, order_id: str, reply: str, by: str, source: str | None = None,
+                         media: Media | None = None) -> Entry:
+        return self._answer("customer_replied", order_id, reply=reply, by=by, source=source,
+                            media=media and asdict(media))
 
     def read_again(self, order_id: str) -> Entry:
         """Let the AI try once more. Does nothing if the message has been read or typed in since."""
@@ -304,7 +323,7 @@ class OrderFlow:
 
     def _go(self, order_id: str, what, quiet: bool = False) -> Any:
         """Run until the order waits or is closed. `quiet` is for finishing an earlier call, whose person has gone."""
-        run = Run(self.book, self._reader, self._model, self._investigator)
+        run = Run(self.book, self._reader, self._model, self._listener, self._investigator)
         with self._kept(order_id):
             # "sync": a step starts only after the one before it is on disk
             self._graph.invoke(what, self._config(order_id), context=run, durability="sync")

@@ -140,8 +140,14 @@ CREATE TABLE requests (
     form         TEXT,                               -- what the AI read, as JSON
     checked      TEXT,                               -- the latest check, as JSON
     check_number INTEGER NOT NULL DEFAULT 0,         -- goes up with every check
+    media        TEXT,                               -- a voice note or photo, as JSON: kind, file, mime
+    heard        TEXT,                               -- what the AI wrote down from it
+    source       TEXT,                               -- where it came from, such as whatsapp:wamid.1
     PRIMARY KEY (shop_id, order_id)
 ) STRICT;
+
+-- The same WhatsApp message can be delivered to Marlo more than once.
+CREATE UNIQUE INDEX requests_source ON requests (shop_id, source);
 
 -- Every step, in order. Rows are only ever added.
 CREATE TABLE events (
@@ -215,4 +221,16 @@ CREATE TABLE practice_reports (
     PRIMARY KEY (shop_id, report_id)
 ) STRICT;
 
-PRAGMA user_version = 3;  -- 0 is from before the Order book, 1 from before the Approval desk, 2 from before Trust
+-- What WhatsApp sent, kept the moment it arrives and before anything is done with it (block 10).
+CREATE TABLE inbox (
+    shop_id     TEXT NOT NULL REFERENCES shops,
+    source      TEXT NOT NULL,
+    received_at TEXT NOT NULL,
+    sender      TEXT,                                -- empty for news about a message Marlo sent
+    sent_at     TEXT,                                -- when the customer sent it
+    body        TEXT NOT NULL,                       -- as it came, as JSON
+    done        INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (shop_id, source)
+) STRICT;
+
+PRAGMA user_version = 4;  -- 0 is from before the Order book, 1 before the Approval desk, 2 before Trust, 3 before Connections

@@ -4,3 +4,6 @@ showErrorDetails = "none"  # the details are in the terminal
 
 [browser]
 gatherUsageStats = false
+
+[server]
+maxUploadSize = 12  # MB, what the AI can take in one go

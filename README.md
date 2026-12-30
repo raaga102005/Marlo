@@ -14,7 +14,8 @@ Indian wholesalers. It is built in 12 blocks: see [the block plan](docs/build-bl
 | 7. Order flow | Built: an order survives a restart while it waits, or halfway through a step |
 | 8. Investigator | Built: suggests what an unclear order means, with the past orders behind it. Not yet scored with the AI |
 | 9. Trust | Built: small orders can pass for customers the owner picks, and one mistake ends that. The AI runs are still to do |
-| 10 to 12 | Not started |
+| 10. Connections | Built: a voice note becomes a draft invoice in Tally. Tested against stand-ins only, not yet with real WhatsApp, Tally or AI |
+| 11 and 12 | Not started |
 
 ## Block 1: Shop records
 
@@ -394,7 +395,7 @@ flowchart LR
 ### Waiting for the customer
 
 For an order that needs an answer, press "Ask the customer" and write down what you asked. Marlo sends
-nothing: send the question yourself. The order moves down the list, and can still be decided. When the
+nothing by itself: send the question yourself, or press "Send it on WhatsApp" (block 10). The order moves down the list, and can still be decided. When the
 answer comes, note it, and it is shown beside the order. A person then puts it into the order. Marlo does
 not work out the customer's answers by itself.
 
@@ -545,3 +546,90 @@ least 210 calls. A model that runs out of calls gets no score.
 
 No AI was asked for this block. A practice report with the AI takes at least 32 calls, the comparison of three models
 at least 210.
+
+## Block 10: Connections
+
+Voice notes and photos, WhatsApp, and Tally. Each works without the others, and Marlo runs as before if none is set up.
+
+### Try it without any account
+
+Start the desk, open "Add a message", and add a voice note or photo, or press the microphone. Only the Gemini key from
+block 3 is needed.
+
+### Set it up
+
+The keys go into a file in your home folder (`.marlo/keys.env`), never into this folder, because this repo is public.
+
+```
+pip install -r requirements.txt
+python connect.py setup
+python connect.py check
+python connect.py run
+```
+
+`setup` asks for each key. `check` tries the connections and sends nothing. `run` has to stay open: while it is, messages
+come in, orders whose wait is over are saved, and invoices go to Tally.
+
+**WhatsApp**, with Meta's free test number:
+
+1. On [developers.facebook.com](https://developers.facebook.com/apps), create an app with the WhatsApp use case. Under
+   "API Setup" you find the test number's phone number ID and a token, and you add your own phone as a recipient. That token
+   lasts about a day. For a lasting one, create a system user in Business settings. The app secret is under "App settings",
+   "Basic".
+2. Marlo needs a web address that Meta can reach. [ngrok](https://ngrok.com) gives one for free that stays the same. With
+   `connect.py run` open, start `ngrok http 8787` in a second window.
+3. In the app, under WhatsApp, "Configuration", enter `https://YOUR-ADDRESS/whatsapp` and the verify token you made up in
+   `setup`, and subscribe to `messages`.
+
+A real shop's number needs a payment method at Meta. Since October 2026 a number has 1,000 free answers a month.
+
+**Tally**, on the same computer:
+
+1. In TallyPrime, let it act as a server on port 9000 (the connectivity settings), and open a company.
+2. For practice, make an empty company, enter its name in `setup`, and run
+   `python connect.py fill-test-company "Its name"`. It creates the made-up shop's customers, products and units there.
+3. For a company with other names, write them into `data/kirana/tally_names.csv`: kind is `customer`, `product` or `unit`.
+
+If Tally runs without a licence and only takes the first days of a month, add `MARLO_TALLY_FIRST_OF_MONTH=yes` to the keys
+file. `MARLO_TALLY_SALES`, `MARLO_TALLY_VOUCHER` and `MARLO_TALLY_URL` change the sales ledger, the voucher type and the
+address.
+
+### Rules it keeps: voice notes and photos
+
+- One AI call writes down the words, and then the Reader reads them like any message. So a voice note costs two calls.
+- Such an order always needs a person, whatever the customer's level. The desk plays the voice note or shows the photo
+  beside what the AI wrote down, because nothing else can tell whether it heard "do" or "nau".
+- What the AI could not make out is marked `[?]`, and the order cannot be approved until a person has looked.
+- Videos, documents and anything else come in as orders to type in. So does a file that did not arrive within ten minutes.
+
+### Rules it keeps: WhatsApp
+
+- Only calls signed by Meta are believed. A message is on disk before Meta is told it arrived, and the same one twice makes
+  one order.
+- Marlo sends nothing by itself. A question goes out when a person presses "Send it on WhatsApp", and only within 24 hours
+  of the customer's last message, because WhatsApp allows no more.
+- If one question to a customer is open, their next message is kept as the answer, and a person puts it into the order. If it
+  was a new order instead, one button makes it one.
+- If WhatsApp could not deliver a question, the order is open again and says so.
+- A customer who hides their number is a new customer, never a clerk.
+
+### Rules it keeps: Tally
+
+- An approved order goes in as an "optional" voucher, Tally's own draft. It changes no balance and no stock until a person
+  opens it there and makes it regular. Marlo never changes or deletes anything in Tally.
+- It goes only into the company you named. Before sending, Marlo looks whether the order number is there already, so an
+  answer that got lost makes no second invoice.
+- If Tally is closed, invoices wait. If Tally refuses one, the desk says why, and "Try Tally again" is a person's press.
+- Quantities go in the unit the stock is counted in: 2 bori of sugar are 100 kg. The note on the invoice has the customer's
+  units. There is no tax on it, as in block 5.
+- `python connect.py compare` lists where stock and balances differ. It changes nothing on either side.
+
+### Not here yet
+
+- **None of this has met the real thing.** The tests use a pretend WhatsApp, a pretend Tally and prepared AI answers, built
+  from their documentation. Expect small repairs on first contact, most likely with Tally.
+- How well the AI understands real voice notes and handwriting is not measured.
+- Several short messages that belong to one order become several orders.
+- Tally's stock and balances are compared, not taken over. An order cancelled after it went to Tally has to be deleted there
+  by hand, and the desk says so.
+- Voice notes and photos stay in `data/shop-media` until you delete them.

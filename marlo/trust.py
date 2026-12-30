@@ -218,6 +218,9 @@ class Trust:
             return Verdict(False, f"Another message from this customer, {others[0]}, may change this order.")
         if MONEY & set(_words(entry.message.text)):
             return Verdict(False, "The message says something about a price or a payment.")
+        if entry.message.media:  # the rest of the checks compare with what the AI heard, not with what was said
+            return Verdict(False, f"It came as a {entry.message.media.kind}, and only a person can tell whether Marlo "
+                                  "got the words right.")
         moved = self._new_price(entry)
         if moved:
             return Verdict(False, moved)

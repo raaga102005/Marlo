@@ -98,7 +98,7 @@ def _has_book(database: Path) -> bool:
             version = db.execute("PRAGMA user_version").fetchone()[0]
     except sqlite3.Error as e:
         raise BadData(f"{database} cannot be read, and may hold saved orders. Move it away first: {e}") from e
-    if version not in (0, 1, 2, 3):
+    if version not in (0, 1, 2, 3, 4):
         raise BadData(f"{database} was made by a newer Marlo")
     return version > 0
 
@@ -139,7 +139,12 @@ def _upgrade(database: Path) -> None:
             if version < 3:
                 for name in ("trust_events", "trust_events_never_change", "trust_events_never_go", "practice_reports"):
                     db.execute(tables[name])
-                db.execute("PRAGMA user_version = 3")
+            if version < 4:
+                for column in ("media", "heard", "source"):
+                    db.execute(f"ALTER TABLE requests ADD COLUMN {column} TEXT")
+                for name in ("requests_source", "inbox"):
+                    db.execute(tables[name])
+                db.execute("PRAGMA user_version = 4")
             db.execute("COMMIT")
         except sqlite3.Error as e:
             if db.in_transaction:
@@ -196,6 +201,15 @@ def build(folder: Path = SHOP_FOLDER, database: Path = DATABASE) -> Path:
     finally:
         draft.unlink(missing_ok=True)
     return database
+
+
+def ensure(database: Path = DATABASE) -> None:
+    """Build the shop on first use, and bring an older one up to date. Else leave it alone."""
+    if database.exists():
+        with closing(sqlite3.connect(database)) as db:
+            if db.execute("PRAGMA user_version").fetchone()[0] >= 4:
+                return
+    build(database=database)
 
 
 if __name__ == "__main__":

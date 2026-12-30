@@ -547,7 +547,8 @@ def test_an_order_book_from_block_5_is_upgraded_with_every_row(folder, tmp_path)
         db.executescript(schema)
         db.execute("ATTACH ? AS now", [str(now)])
         for (table,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
-            db.execute(f"INSERT INTO main.{table} SELECT * FROM now.{table}")
+            columns = ", ".join(name for _, name, *_ in db.execute(f"PRAGMA main.table_info({table})"))
+            db.execute(f"INSERT INTO main.{table} SELECT {columns} FROM now.{table}")
         db.commit()
     with pytest.raises(RecordsUnavailable, match="orders are safe.*marlo.records.build"):
         OrderBook(database=old)

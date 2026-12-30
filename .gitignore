@@ -5,6 +5,7 @@ __pycache__/
 *.db-wal
 *.db-shm
 *.locks/
+*-media/
 *.draft
 
 # Hidden test messages stay out of this public repo until the final score is published.

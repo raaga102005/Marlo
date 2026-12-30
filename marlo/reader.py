@@ -26,6 +26,7 @@ KEY = "GEMINI_API_KEY"
 
 # US dollars per million tokens, input and output, on the paid tier. Checked 2026-12-29 at
 # https://ai.google.dev/gemini-api/docs/pricing (3.8 Flash costs half this until 31 December).
+# Voice costs the same as text, except with 3.1 Flash-Lite: $0.50, so its cost is shown a little too low.
 PRICES = {
     "gemini-3.1-flash-lite": (Decimal("0.25"), Decimal("1.50")),
     "gemini-3.5-flash-lite": (Decimal("0.30"), Decimal("2.50")),
@@ -280,23 +281,33 @@ def model_and_prices(model: str | None) -> tuple[str, Decimal, Decimal]:
     return model, *PRICES[model]
 
 
+def three_tries(once: Callable, sleep: Callable[[float], None]):
+    """Whatever `once` returns. If it asks to try again, it gets two more goes."""
+    why = None
+    for pause in (*PAUSES, None):
+        try:
+            return once()
+        except _TryAgain as e:
+            why = e
+            if pause is not None:
+                sleep(min(max(pause, e.pause), LONGEST_PAUSE))
+    raise ReaderFailed(str(why)) from why
+
+
 def make_reader(model: str | None = None, ask: Callable[[str, str], Answer] = ask_gemini,
                 sleep: Callable[[float], None] = time.sleep) -> Callable[[Message], Reply]:
     """A reader that uses one model. `ask` and `sleep` are replaced in tests."""
     model, input_price, output_price = model_and_prices(model)
 
     def _read(message: Message) -> Reply:
-        cost, why = Decimal(0), None
-        for pause in (*PAUSES, None):
-            try:
-                answer = ask(model, _question(message))
-                cost += (answer.input_tokens * input_price + answer.output_tokens * output_price) / 1_000_000
-                return Reply(to_form(answer.text, message.text), cost)
-            except _TryAgain as e:
-                why = e
-                if pause is not None:
-                    sleep(min(max(pause, e.pause), LONGEST_PAUSE))
-        raise ReaderFailed(str(why)) from why
+        cost = Decimal(0)
+
+        def once() -> Reply:
+            nonlocal cost
+            answer = ask(model, _question(message))
+            cost += (answer.input_tokens * input_price + answer.output_tokens * output_price) / 1_000_000
+            return Reply(to_form(answer.text, message.text), cost)
+        return three_tries(once, sleep)
 
     return _read
 
