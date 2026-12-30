@@ -12,7 +12,8 @@ Indian wholesalers. It is built in 12 blocks: see [the block plan](docs/build-bl
 | 5. Order book | Built: approving twice creates one order and one invoice |
 | 6. Approval desk | Built: runs on your own computer, not online yet |
 | 7. Order flow | Built: an order survives a restart while it waits, or halfway through a step |
-| 8 to 12 | Not started |
+| 8. Investigator | Built: suggests what an unclear order means, with the past orders behind it. Not yet scored with the AI |
+| 9 to 12 | Not started |
 
 ## Block 1: Shop records
 
@@ -316,7 +317,7 @@ streamlit run approval_desk.py
 ```
 
 It opens in the browser and builds the made-up shop on first use. Choose your name at the top, then
-press "Load the examples" to try it with 13 made-up messages. The examples use prepared answers and no
+press "Load the examples" to try it with 14 made-up messages. The examples use prepared answers and no
 AI. Adding a new message needs the Gemini key from block 3; without it, the order can be typed in.
 
 ### What is on it
@@ -364,6 +365,7 @@ The desk and `order_book.py` both use it, so there is nothing new to run, only
 ```mermaid
 flowchart LR
     message([Message]) --> read[Read, with AI] --> check[Check] --> person{{A person decides}}
+    check -- unclear --> look[Look at past orders, with AI] --> person
     read -- AI failed --> person
     person -- try again --> read
     person -- correct --> person
@@ -390,12 +392,76 @@ flowchart LR
 For an order that needs an answer, press "Ask the customer" and write down what you asked. Marlo sends
 nothing: send the question yourself. The order moves down the list, and can still be decided. When the
 answer comes, note it, and it is shown beside the order. A person then puts it into the order. Marlo does
-not work out answers by itself.
+not work out the customer's answers by itself.
 
 ### Not here yet
 
-- The Investigator (block 8) and orders that pass without a person (block 9) join at `choose_path` in
-  `marlo/flow.py`. The 30-minute wait before a passed order is saved comes with block 9 too, because until
+- Orders that pass without a person (block 9) join at `choose_path` in `marlo/flow.py`. The 30-minute wait before a passed order is saved comes with block 9 too, because until
   then no order passes.
 - LangGraph can send traces to LangSmith, an outside service. That is off unless you set
   `LANGSMITH_TRACING` or `LANGCHAIN_TRACING_V2`. Leave them unset for real customers' orders.
+
+## Block 8: Investigator
+
+When an order is unclear, an AI agent looks at the customer's past orders and suggests what they meant:
+"wahi pichli baar wala", "5 kg dal" from someone who only ever buys toor, or "maggi 2" from someone who
+always takes it by the peti. The desk shows the suggestion with the orders behind it. If the past orders
+do not show it, Marlo drafts a question to the customer instead.
+
+### Run it
+
+There is nothing new to start: the desk and `order_book.py add` use it for every unclear order. Run
+`pip install -r requirements.txt` once more, and try "Load the examples" on the desk, which needs no AI.
+To score it on 20 unclear orders with known answers:
+
+```
+python -m marlo.bench.unclear key
+python -m marlo.bench.unclear last-order
+python -m marlo.bench.unclear ai --pause 5
+```
+
+### Who does what
+
+- **The AI** decides what to look up, and says which past order the customer points to, or what they
+  always buy. It can look things up five times at most, and it never gives a quantity.
+- **Plain code** reads the quantities from the records, checks every finding, and words the evidence.
+  What the records do not bear out is dropped, and becomes a question.
+- **A person** presses "Use this suggestion", sees the order checked again, and still has to approve it.
+
+### Rules it keeps
+
+- "Last time" copies one past order, which must be this customer's and must have been looked up. Products
+  left out, or a newer order that was not used, are pointed out.
+- "Always" means the last three orders with that product had the same amount. If only the unit is the
+  same, only the unit is filled in.
+- A name that fits several products is settled only if the customer has bought one of them, in at least
+  three of their last 20 orders, and never another. If they wrote a unit, only purchases by that unit count.
+- Nothing the customer wrote is replaced. "1 dozen maggi" is not turned into a peti.
+- "Sharma ji" is settled only if one Sharma has bought everything in the order and the other has not.
+- The agent has four read-only tools and sees only this customer's orders, whatever the message asks for.
+  Phone numbers are never sent to the AI.
+- If the AI or the records fail, the order goes to a person without a suggestion. It never waits for one.
+- A suggestion belongs to one version of the order. After any change it is gone.
+
+### Two record systems
+
+The agent reaches the shop's records only through MCP, a standard way to offer tools to an AI. There are
+two servers, `python -m marlo.records.server sqlite` (Marlo's database) and `sheets` (the spreadsheets in
+`data/kirana`). Marlo starts the right one by itself. Set `MARLO_RECORDS` to `sheets` to switch. The flow and
+the desk do not change, and all 20 orders give the same answers.
+
+Only the Investigator's lookups can be switched so far. The Checker and the Order book still use Marlo's
+database, and the spreadsheets do not hold orders approved in Marlo.
+
+### Results
+
+30 December 2026, on both record systems. No AI was asked yet:
+
+| Who answers | Right | Too careful | Wrong |
+| --- | --- | --- | --- |
+| The answer key | 20 | 0 | 0 |
+| Always copying the last order | 9 | 7 | 4 |
+
+The first line shows that the 20 right answers can be reached from the records and pass the checks. It
+says nothing about how good the AI is. The second shows what a guesser scores. The run with `ai` is still
+to be done and takes about 40 to 120 calls.

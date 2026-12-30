@@ -123,3 +123,24 @@ class Reply:
     """An answer and what the AI call behind it cost."""
     answer: Form | Draft
     cost_usd: Decimal = Decimal(0)
+
+
+@dataclass(frozen=True)
+class Suggestion:
+    """What an unclear order may mean, from the Investigator (block 8). A person still decides."""
+    draft: Draft | None             # the order with what was found filled in; None when nothing was found
+    evidence: tuple[str, ...] = ()  # the records behind it, in words plain code wrote
+    question: str | None = None     # what to ask the customer about whatever is still open
+    lookups: tuple[str, ...] = ()   # what the agent looked up, in order
+
+    @property
+    def complete(self) -> bool:
+        return self.draft is not None and self.draft.customer_id is not None and bool(self.draft.lines) and all(
+            None not in (l.product_id, l.quantity, l.unit) for l in self.draft.lines)
+
+
+@dataclass(frozen=True)
+class Investigation:
+    """A suggestion and what the AI calls behind it cost."""
+    suggestion: Suggestion
+    cost_usd: Decimal = Decimal(0)

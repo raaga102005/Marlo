@@ -232,7 +232,8 @@ def _wait_asked(error: str) -> int:
     return total + 1 if total else 0
 
 
-def ask_gemini(model: str, question: str) -> Answer:
+def call_gemini(**request):
+    """One call to Gemini. Raises NotSetUp when trying again is no use, else _TryAgain."""
     key = os.environ.get(KEY, "").strip()
     if not key:
         raise NotSetUp(f"Set {KEY} first. The README says how.")
@@ -241,11 +242,8 @@ def ask_gemini(model: str, question: str) -> Answer:
     except ImportError as e:
         raise NotSetUp("Run: pip install -r requirements.txt") from e
     try:
-        reply = client.interactions.create(
-            model=model, system_instruction=INSTRUCTIONS, input=question,
-            response_format={"type": "text", "mime_type": "application/json", "schema": FORM},
-            generation_config={"thinking_level": "low", "max_output_tokens": 8000},
-            store=False)  # Google need not keep the shop's messages for later calls
+        return client.interactions.create(
+            **request, store=False)  # Google need not keep the shop's messages for later calls
     except Exception as e:
         # The kit has no public error classes for this call, so go by the HTTP status.
         status = getattr(e, "status_code", None)
@@ -255,20 +253,37 @@ def ask_gemini(model: str, question: str) -> Answer:
         if wait > 600:  # the free tier's daily limit, which no retry will outlast
             raise NotSetUp(f"Gemini's limit is used up for now: {e}") from e
         raise _TryAgain(f"no answer from Gemini: {e}", wait) from e
+
+
+def tokens(reply) -> tuple[int, int]:
+    """Tokens sent and tokens written. Thinking is billed as written."""
+    used = reply.usage
+    sent = used and used.total_input_tokens or 0
+    return sent, (used and used.total_tokens or 0) - sent
+
+
+def ask_gemini(model: str, question: str) -> Answer:
+    reply = call_gemini(
+        model=model, system_instruction=INSTRUCTIONS, input=question,
+        response_format={"type": "text", "mime_type": "application/json", "schema": FORM},
+        generation_config={"thinking_level": "low", "max_output_tokens": 8000})
     if reply.status != "completed" or not reply.output_text:
         raise _TryAgain(f"Gemini stopped early: {reply.status}")
-    used = reply.usage
-    read_tokens = used and used.total_input_tokens or 0
-    return Answer(reply.output_text, read_tokens, (used and used.total_tokens or 0) - read_tokens)
+    return Answer(reply.output_text, *tokens(reply))
+
+
+def model_and_prices(model: str | None) -> tuple[str, Decimal, Decimal]:
+    """The model to use, and dollars per million tokens sent and written."""
+    model = model or os.environ.get("MARLO_MODEL") or DEFAULT_MODEL
+    if model not in PRICES:
+        raise NotSetUp(f"No price for {model!r}. Add it to PRICES in marlo/reader.py, or use: {', '.join(PRICES)}")
+    return model, *PRICES[model]
 
 
 def make_reader(model: str | None = None, ask: Callable[[str, str], Answer] = ask_gemini,
                 sleep: Callable[[float], None] = time.sleep) -> Callable[[Message], Reply]:
     """A reader that uses one model. `ask` and `sleep` are replaced in tests."""
-    model = model or os.environ.get("MARLO_MODEL") or DEFAULT_MODEL
-    if model not in PRICES:
-        raise NotSetUp(f"No price for {model!r}. Add it to PRICES in marlo/reader.py, or use: {', '.join(PRICES)}")
-    input_price, output_price = PRICES[model]
+    model, input_price, output_price = model_and_prices(model)
 
     def _read(message: Message) -> Reply:
         cost, why = Decimal(0), None

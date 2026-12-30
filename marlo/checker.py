@@ -42,6 +42,12 @@ def _number(value: Decimal) -> str:
 
 # Matching a form
 
+def in_kilos(unit: str) -> Decimal | None:
+    """How many kilos one gram or pav is; None for any other word."""
+    word = " ".join(_words(unit))
+    return IN_KILOS.get("pav" if word in PAV else MEASURES.get(word, ""))
+
+
 def _unit(item: FormItem, product: Product | None, shop: ShopRecords) -> tuple[Decimal | None, str | None, str | None]:
     """The quantity and unit in the shop's terms, and what kind of problem there is, if any."""
     known = shop.find_unit(item.unit) if item.unit else None
@@ -52,8 +58,7 @@ def _unit(item: FormItem, product: Product | None, shop: ShopRecords) -> tuple[D
         return (item.quantity, sold[0], None) if len(sold) == 1 else (item.quantity, None, "unit_missing")
     if known in sold:
         return item.quantity, known, None
-    word = " ".join(_words(item.unit))
-    kilos = IN_KILOS.get("pav" if word in PAV else MEASURES.get(word, ""))
+    kilos = in_kilos(item.unit)
     if kilos and "kg" in sold:
         return item.quantity and item.quantity * kilos, "kg", None
     return item.quantity, None, "unit_not_sold" if known else "unit_unknown"

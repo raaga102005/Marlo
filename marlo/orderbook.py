@@ -21,7 +21,8 @@ from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 from marlo.checker import check_draft, rupees
-from marlo.forms import ASK, DECIDE, NOTE, CheckedLine, CheckedOrder, Draft, Form, FormItem, Message, Problem
+from marlo.forms import (ASK, DECIDE, NOTE, CheckedLine, CheckedOrder, Draft, DraftLine, Form, FormItem, Investigation,
+                         Message, Problem, Suggestion)
 from marlo.records import NotFound, RecordsUnavailable, ShopRecords
 from marlo.records.lookups import DATABASE, _rupees, _words
 
@@ -71,12 +72,13 @@ class Entry:
     check_number: int              # which check that is; approve() asks for it
     question: str | None = None    # what the customer was asked, while nobody has the answer
     reply: str | None = None       # what the customer answered, until the order is corrected
+    suggestion: Suggestion | None = None  # what the Investigator made of this very check
 
 
 @dataclass(frozen=True)
 class Event:
     at: datetime
-    action: str  # received, read, read_failed, checked, asked, replied, corrected, changed, approved, rejected,
+    action: str  # received, read, read_failed, checked, investigated, investigation_failed, asked, replied, corrected, changed, approved, rejected,
                  # delivered, delivery_undone, cancelled or mistake_reported
     by: str
     reason: str | None
@@ -124,6 +126,19 @@ def _load_checked(text: str | None) -> CheckedOrder | None:
     problems = [{**p, "choices": tuple(p["choices"])} for p in order["problems"]]
     return CheckedOrder(order["is_order"], tuple(CheckedLine(**l) for l in lines), order["customer_id"],
                         Decimal(order["total"]), tuple(Problem(**p) for p in problems))
+
+
+def _load_suggestion(text: str | None, check_number: int) -> Suggestion | None:
+    """The suggestion, unless the order has been changed since it was made."""
+    if text is None:
+        return None
+    detail = json.loads(text)
+    if detail["check_number"] != check_number:
+        return None
+    found, draft = detail["suggestion"], detail["suggestion"]["draft"]
+    return Suggestion(draft and Draft(draft["is_order"], tuple(DraftLine(**l) for l in draft["lines"]),
+                                      draft["customer_id"]),
+                      tuple(found["evidence"]), found["question"], tuple(found["lookups"]))
 
 
 def _scaled(value: Decimal, scale: int) -> int:
@@ -295,6 +310,21 @@ class OrderBook:
         with self._saving():
             entry = self._waiting(order_id)
             self._save_check(entry, _with_warnings(replace(entry, checked=None), checked), "checked")
+        return self.get(order_id)
+
+    def record_investigation(self, order_id: str, found: Investigation, model: str | None = None) -> Entry:
+        """Keep what the Investigator suggests. The order itself stays as it is until a person changes it."""
+        with self._saving():
+            entry = self._waiting(order_id)
+            self._event(order_id, "investigated", model=model, cost_usd=found.cost_usd,
+                        detail={"check_number": entry.check_number, "suggestion": asdict(found.suggestion)})
+        return self.get(order_id)
+
+    def record_no_suggestion(self, order_id: str, why: str, model: str | None = None) -> Entry:
+        """The Investigator failed. A person works the order out, as without it."""
+        with self._saving():
+            self._waiting(order_id)
+            self._event(order_id, "investigation_failed", reason=why, model=model)
         return self.get(order_id)
 
     @staticmethod
@@ -471,19 +501,22 @@ class OrderBook:
     # Looking things up
 
     _ENTRY = ("SELECT * FROM (SELECT r.order_id, received_at, message, sender, coalesce(o.status, r.status) AS status, "
-              "duplicate_of, form, checked, check_number, talk.action, talk.reason "
+              "duplicate_of, form, checked, check_number, talk.action, talk.reason, found.detail "
               "FROM requests r LEFT JOIN orders o USING (shop_id, order_id) "
               # the latest of these for each order: SQLite takes the other columns from the row with the max
               "LEFT JOIN (SELECT order_id, action, reason, max(event_id) FROM events WHERE shop_id = :shop "
               "AND action IN ('asked', 'replied', 'corrected') GROUP BY order_id) talk USING (order_id) "
+              "LEFT JOIN (SELECT order_id, detail, max(event_id) FROM events WHERE shop_id = :shop "
+              "AND action = 'investigated' GROUP BY order_id) found USING (order_id) "
               "WHERE r.shop_id = :shop ORDER BY r.rowid) ")
 
     @staticmethod
     def _entry(row: tuple) -> Entry:
-        order_id, received_at, text, sender, status, duplicate_of, form, checked, number, talk, words = row
+        order_id, received_at, text, sender, status, duplicate_of, form, checked, number, talk, words, found = row
         return Entry(order_id, datetime.fromisoformat(received_at), Message(text, sender), status, duplicate_of,
                      _load_form(form), _load_checked(checked), number,
-                     words if talk == "asked" else None, words if talk == "replied" else None)
+                     words if talk == "asked" else None, words if talk == "replied" else None,
+                     _load_suggestion(found, number))
 
     def get(self, order_id: str) -> Entry:
         rows = self._rows(self._ENTRY + "WHERE order_id = :id", id=order_id)
