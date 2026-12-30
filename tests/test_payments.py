@@ -445,3 +445,51 @@ def test_a_book_from_block_10_is_upgraded(shop, folder):
     build(folder, shop.database)
     with OrderBook(database=shop.database, now=lambda: shop.time) as book:
         assert book.payments.account(BALAJI).total == 28865 and book.payments.history() == []
+
+
+# Payments recorded on the desk
+
+def add_to_csv(folder, *row):
+    with open(folder / "payments.csv", "a", encoding="utf-8", newline="") as f:
+        f.write(",".join(("kirana", *row)) + "\n")
+
+
+def test_a_recorded_payment_counts_at_once_and_can_be_taken_back(shop):
+    p = shop.payments
+    p.says_paid(BALAJI, "Kal UPI kiya", RAVI)
+    a = p.receive(BALAJI, Decimal("28865"), date(2026, 12, 29), "UPI", RAVI)
+    assert (a.late, a.owed, a.notes[0].status) == ((), 9795, "settled")
+    assert BALAJI not in [x.customer.customer_id for x in p.accounts()]
+    a = p.undo_receive(BALAJI, "DESK-1", ASHA)
+    assert (a.total, a.owed) == (28865, 38660)
+    with pytest.raises(ValueError, match="taken back"):
+        p.undo_receive(BALAJI, "DESK-1", ASHA)
+    p.receive(BALAJI, Decimal(8740), date(2026, 12, 29), "cash", RAVI, "LT-1048")
+    assert [x.payment_id for x in p.recorded(BALAJI)] == ["DESK-2"]  # no number is used twice
+    assert p.account(BALAJI).to_ask[0].order_id == "LT-1059"
+
+
+@pytest.mark.parametrize("change", [
+    {"amount": None}, {"amount": Decimal(0)}, {"amount": Decimal("1.005")}, {"paid_on": date(2026, 12, 31)},
+    {"paid_on": None}, {"method": None}, {"by": ""}, {"by": "Marlo"}, {"order_id": "LT-1100"},
+    {"customer_id": VERMA, "amount": Decimal(1685), "paid_on": date(2026, 12, 28)}])  # that one is PAY-589
+def test_a_payment_that_cannot_be_right_is_refused(shop, change):
+    with pytest.raises(ValueError):
+        shop.payments.receive(**{"customer_id": BALAJI, "amount": Decimal(100), "paid_on": date(2026, 12, 29),
+                                 "method": "UPI", "by": RAVI, **change})
+    assert shop.payments.history() == []
+
+
+def test_a_rebuild_keeps_it_and_never_counts_it_twice(shop, folder):
+    p = shop.payments
+    p.receive(BALAJI, Decimal(5000), date(2026, 12, 29), "UPI", RAVI)
+    build(folder, shop.database)
+    assert p.account(BALAJI).owed == 33660
+    add_to_csv(folder, "PAY-900", "2026-12-29", BALAJI, "LT-1048", "5000.00", "UPI")
+    add_to_csv(folder, "PAY-901", "2026-12-30", BALAJI, "", "1000.00", "cash")
+    for _ in range(2):
+        build(folder, shop.database)
+        assert p.account(BALAJI).owed == 32660
+    p.undo_receive(BALAJI, "DESK-1", RAVI)
+    build(folder, shop.database)
+    assert p.account(BALAJI).owed == 32660  # now from the spreadsheet

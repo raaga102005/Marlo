@@ -28,7 +28,7 @@ from marlo.investigator import make_investigator
 from marlo.forms import ASK, DECIDE, NOTE, PHOTO, Draft, DraftLine, Media, Message, NotSetUp
 from marlo.media import ENDINGS, LARGEST, keep, type_of
 from marlo.orderbook import AlreadyDecided, CannotApprove, Changed, Decision, Entry, OrderBook, WrongStep
-from marlo.payments import (APPROVED, BROKEN, DISPUTED, DRAFT, LONGEST_PAUSE, NOTED, OPEN, PAUSED, PROMISED, SAYS_PAID,
+from marlo.payments import (APPROVED, BROKEN, DISPUTED, DRAFT, LONGEST_PAUSE, METHODS, NOTED, OPEN, PAUSED, PROMISED, SAYS_PAID,
                             SENDING, Account, newest_payment)
 from marlo.records import NotFound, RecordsUnavailable
 from marlo.records.build import BadData, ensure
@@ -266,6 +266,20 @@ def keep_note(customer_id: str, form: str, by: str) -> None:
         state.pop(f"words from {customer_id}", None)
         return "Written down."
     ask_book(keep, done)
+
+
+def record_payment(customer_id: str, form: str, by: str) -> None:
+    amount = state.get(f"{form} amount")
+    ask_book(lambda book: book.payments.receive(
+        customer_id, amount and Decimal(str(round(amount, 2))), state.get(f"{form} day"), state.get(f"{form} method"), by,
+        state.get(f"{form} bill")),
+        lambda a: f"Payment recorded. {a.customer.name} still owes {rupees(a.owed)}"
+                  + (f", {rupees(sum(b.left for b in a.late))} of it late." if a.late else ", and nothing is late."))
+
+
+def undo_payment(customer_id: str, payment_id: str, by: str) -> None:
+    ask_book(lambda book: book.payments.undo_receive(customer_id, payment_id, by),
+             lambda a: f"{payment_id} is taken back. {a.customer.name} owes {rupees(a.owed)}.")
 
 
 def settle_note(customer_id: str, note_id: str, by: str) -> None:
@@ -887,6 +901,24 @@ def note_form(a: Account, by: str | None) -> None:
         st.button("Keep this", key="keep note", disabled=not by or not kind, on_click=keep_note, args=(id_, form, by))
 
 
+def payment_form(a: Account, book: OrderBook, by: str | None) -> None:
+    id_, steps = a.customer.customer_id, book.payments.history(a.customer.customer_id)
+    form = f"paid {id_} {sum(e.action == 'received' for e in steps)}"  # a recorded payment starts a new form
+    with st.expander("They paid"):
+        st.number_input("How much? (₹)", min_value=0.0, value=None, step=100.0, format="%g", key=f"{form} amount")
+        st.date_input("On which day?", a.today, a.today - timedelta(365), a.today, key=f"{form} day", format="DD/MM/YYYY")
+        st.selectbox("How?", METHODS, index=None, key=f"{form} method", placeholder="Choose")
+        bills = {b.order_id: f"{b.order_id}, {b.order_date:%d %b}, {rupees(b.left)}" for b in a.bills}
+        st.selectbox("For which bill?", list(bills), index=None, format_func=bills.get, key=f"{form} bill",
+                     placeholder="Not said: the oldest bills first")
+        st.button("Record the payment", key="record payment", disabled=not by, on_click=record_payment, args=(id_, form, by))
+        for p in book.payments.recorded(id_)[:5]:
+            with st.container(horizontal=True, vertical_alignment="center"):
+                st.markdown(plain(f"{p.paid_on:%d %b}: {rupees(p.amount)} by {p.method}, {p.payment_id}"), width="stretch")
+                st.button("Take it back", key=f"undo {p.payment_id}", disabled=not by, on_click=undo_payment,
+                          args=(id_, p.payment_id, by))
+
+
 def payer_page(a: Account, book: OrderBook, by: str | None) -> None:
     id_ = a.customer.customer_id
     st.button("Back to the list", icon=":material/arrow_back:", on_click=open_payer, args=(None,))
@@ -906,6 +938,7 @@ def payer_page(a: Account, book: OrderBook, by: str | None) -> None:
                      f"{a.customer.phone}." + (f" The newest payment in the records is from {newest:%d %b}." if newest else "")))
     if not by:
         st.info("Choose your name at the top to decide.")
+    payment_form(a, book, by)
     reminder_box(a, book, by)
     if a.notes:
         st.markdown("**What they said**")
@@ -924,8 +957,8 @@ def payer_page(a: Account, book: OrderBook, by: str | None) -> None:
 def payments_page(accounts: list[Account], book: OrderBook) -> None:
     newest = newest_payment(book.shop)
     if newest:
-        st.caption(f"The newest payment in the records is from {newest:%d %b %Y}. Add later ones to payments.csv and rebuild "
-                   "before you remind anyone.")
+        st.caption(f"The newest payment in the records is from {newest:%d %b %Y}. Record later ones before you "
+                   "remind anyone: open the customer, then “They paid”.")
     if not accounts:
         st.info("Nobody is late with a payment.")
     for a in accounts:
@@ -941,6 +974,14 @@ def payments_page(accounts: list[Account], book: OrderBook) -> None:
             st.markdown(plain(desk.late_line(a)))
             if a.hold:
                 st.caption(plain(a.hold))
+    others = {c.customer_id: c.name for c in book.shop.list_customers()}
+    for a in accounts:
+        others.pop(a.customer.customer_id)
+    picked = st.selectbox("Someone who is not late", list(others), index=None, format_func=others.get, key="other payer",
+                          placeholder="Choose the customer, for example to record a payment")
+    if picked:
+        open_payer(picked)
+        st.rerun()
 
 
 def page(book: OrderBook) -> None:

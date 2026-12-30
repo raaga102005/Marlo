@@ -1,6 +1,7 @@
 """What the Approval desk (block 6) shows and in which words. The screen itself is approval_desk.py."""
 
 import re
+from datetime import date
 from decimal import Decimal
 
 from marlo.bench.cases import load_open
@@ -302,9 +303,14 @@ def payment_step(event: PaymentEvent) -> str:
         "send_failed": "It did not go out",
         "dropped": f"{event.by} decided not to send it",
         "settled": f"{event.by} marked a note as over",
+        "received": f"{event.by} recorded a payment",
+        "receive_undone": f"{event.by} took payment {event.detail.get('payment')} back",
     }.get(event.action) or f"{SAID[event.action]}, noted by {event.by}"
     if event.action == "drafted" and event.detail.get("model"):
         text += f" ({event.detail['model']}, ${event.detail['cost_usd']})"
+    if event.action == "received":
+        d = event.detail
+        text += f", {d['payment']}: {rupees(Decimal(d['amount']))} by {d['method']} on {date.fromisoformat(d['paid_on']):%d %b}"
     return text + (f": {event.reason}" if event.reason else "") + (
         f": “{one_line(event.detail['text'], 700)}”" if event.action == "approved" else "")
 

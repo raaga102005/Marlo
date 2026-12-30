@@ -17,6 +17,8 @@ from pathlib import Path
 
 DATABASE = Path(__file__).resolve().parents[2] / "data" / "shop.db"
 
+DESK = "DESK-"  # payment numbers that start so were recorded on the desk, not in payments.csv
+
 
 class NotFound(LookupError):
     """The shop has no such product, customer or unit."""
