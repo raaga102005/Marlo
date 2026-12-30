@@ -1,0 +1,430 @@
+"""Block 6, the Approval desk: the screen where a person approves, changes or rejects each order.
+
+    streamlit run approval_desk.py
+
+Every button only asks the Order book (block 5), which checks again and does the saving.
+A button carries the check number that was on the screen when it was drawn, never a newer one, so
+nobody can approve something they have not seen.
+"""
+
+import os
+import sqlite3
+from contextlib import closing
+from decimal import Decimal
+from pathlib import Path
+from threading import Lock
+
+import streamlit as st
+
+from marlo import desk, reader
+from marlo.checker import rupees
+from marlo.desk import plain
+from marlo.forms import ASK, DECIDE, NOTE, Draft, DraftLine, Message, NotSetUp
+from marlo.orderbook import AlreadyDecided, CannotApprove, Changed, Decision, Entry, OrderBook, WrongStep
+from marlo.records import NotFound, RecordsUnavailable
+from marlo.records.build import BadData, build
+from marlo.records.lookups import DATABASE
+from marlo.run import read_again, take
+
+state = st.session_state
+VIEWS = {"decide": "To decide", "deliver": "To deliver", "closed": "Closed", "add": "Add a message"}
+MOST_SHOWN = 100
+
+
+def database() -> Path:
+    return Path(os.environ.get("MARLO_DATABASE") or DATABASE)
+
+
+@st.cache_resource
+def one_at_a_time() -> Lock:
+    return Lock()
+
+
+def make_ready(path: Path) -> None:
+    """Build the shop on first use, and bring an older one up to date."""
+    with one_at_a_time():
+        if path.exists():
+            with closing(sqlite3.connect(path)) as db:
+                if db.execute("PRAGMA user_version").fetchone()[0] >= 2:
+                    return
+        build(database=path)
+
+
+# Buttons. Streamlit runs these before it draws the page again.
+
+def say(kind: str, text: str) -> None:
+    state.setdefault("said", []).append((kind, text))
+
+
+def open_order(order_id: str | None) -> None:
+    state.order = order_id
+
+
+def show_view() -> None:
+    state.order = None
+
+
+def ask_book(do, done) -> None:
+    """Ask the Order book for something, and tell the person what came of it. `done` makes the message."""
+    try:
+        with OrderBook(database=database()) as book:
+            answer = do(book)
+    except Changed as e:
+        say("warning", f"{e} Look at it again before you decide.")
+    except (AlreadyDecided, CannotApprove, WrongStep, NotFound, RecordsUnavailable, ValueError) as e:
+        say("error", str(e))
+    else:
+        if isinstance(answer, Decision) and answer.already_done:
+            say("info", f"{answer.entry.order_id} was already done by {answer.by} at {answer.at:%H:%M}. "
+                        "Nothing changed.")
+        else:
+            say("success", done(answer))
+        if isinstance(answer, Decision):
+            open_order(None)
+
+
+def approve(order_id: str, check_number: int, by: str) -> None:
+    ask_book(lambda book: book.approve(order_id, check_number, by, state.get(f"note {order_id}")),
+             lambda d: f"{order_id} approved. Draft invoice {rupees(d.invoice.total)}, "
+                       f"due {d.invoice.due_date:%d %b %Y}.")
+
+
+def reason_from(key: str) -> str:
+    """The reason picked under `key` and the note beside it. "Another reason" needs the note."""
+    picked, note = state.get(key), (state.get(f"{key} note") or "").strip()
+    if not picked or picked == "Another reason":
+        return note
+    return f"{picked}. {note}" if note else picked
+
+
+def reject(order_id: str, check_number: int, by: str, reason: str | None = None) -> None:
+    ask_book(lambda book: book.reject(order_id, by, reason or reason_from(f"reject {order_id}"), check_number),
+             lambda d: f"{order_id} closed without an order.")
+
+
+def deliver(order_id: str, by: str) -> None:
+    ask_book(lambda book: book.deliver(order_id, by),
+             lambda d: f"{order_id} marked delivered. {rupees(d.invoice.total)} is now owed.")
+
+
+def undo_delivery(order_id: str, by: str) -> None:
+    ask_book(lambda book: book.undo_delivery(order_id, by, state.get(f"undo {order_id}")),
+             lambda d: f"{order_id} is back under “{VIEWS['deliver']}”.")
+
+
+def cancel(order_id: str, by: str) -> None:
+    ask_book(lambda book: book.cancel(order_id, by, reason_from(f"cancel {order_id}")),
+             lambda d: f"{order_id} cancelled. Its stock and credit are free again.")
+
+
+def report(order_id: str, by: str) -> None:
+    whose = state.get(f"mistake {order_id}")
+    if whose is None:
+        return say("error", "Choose who made the mistake.")
+    ask_book(lambda book: book.report_mistake(order_id, by, state.get(f"mistake {order_id} note"),
+                                              desk.MISTAKES[whose]),
+             lambda entry: f"The mistake is noted in the history of {order_id}.")
+
+
+def save_change(order_id: str, check_number: int, by: str, form: str) -> None:
+    why = state.get(f"{form} why")
+    if not why:
+        return say("error", "Choose why you are changing the order.")
+    lines = []
+    for n in state[form]:
+        product, quantity = state.get(f"{form} product {n}"), state.get(f"{form} quantity {n}")
+        unit = state.get(f"{form} unit {n} {product}")
+        lines.append(DraftLine(product, None if quantity is None else Decimal(str(round(quantity, 3))), unit))
+    draft = Draft(True, tuple(lines), state.get(f"{form} customer"))
+
+    def done(entry: Entry) -> str:
+        ready = entry.checked.status == "clear"
+        return "Saved and checked again. " + (
+            f"{order_id} is ready to approve." if ready else "Look at the points below.")
+    ask_book(lambda book: book.correct(order_id, draft, by, reason_from(f"{form} why"), desk.CORRECTIONS[why],
+                                       check_number), done)
+
+
+# Parts of the page
+
+def order_table(entry: Entry) -> None:
+    lines = entry.checked.lines
+    rows = {"Customer wrote": [plain(l.written) if l.written else "" for l in lines],
+            "Product": [plain(l.name) if l.name else "**?**" for l in lines],
+            "Quantity": [f"{desk.number(l.quantity) if l.quantity is not None else '**?**'} {l.unit or '**?**'}"
+                         for l in lines],
+            "Price": [plain(rupees(l.price)) if l.price is not None else "" for l in lines],
+            "Total": [plain(rupees(l.total)) if l.total is not None else "**?**" for l in lines]}
+    if not any(rows["Customer wrote"]):
+        del rows["Customer wrote"]
+    st.table(rows, hide_index=True)
+    unpriced = any(l.total is None for l in lines)
+    st.markdown(f"**{'Total so far' if unpriced else 'Total'}: {plain(rupees(entry.checked.total))}**")
+
+
+def credit(entry: Entry, book: OrderBook) -> None:
+    if not entry.checked or not entry.checked.customer_id:
+        return
+    balance = book.shop.get_balance(entry.checked.customer_id)
+    parts = [f"Credit limit {rupees(balance.credit_limit)}", f"owes {rupees(balance.owed)}",
+             f"in orders to deliver {rupees(balance.promised)}"]
+    if entry.status == "waiting" and entry.checked.is_order:
+        parts.append(f"left after this order {rupees(balance.available - entry.checked.total)}")
+    else:
+        parts.append(f"left {rupees(balance.available)}")
+    st.caption(plain(" · ".join(parts)))
+
+
+def problems(entry: Entry) -> None:
+    for level, box in ((ASK, st.error), (DECIDE, st.warning), (NOTE, st.info)):
+        texts = [p.text for p in entry.checked.problems if p.level == level]
+        if texts:
+            title = {ASK: "Find out before this can be approved", DECIDE: "Your decision", NOTE: "Good to know"}[level]
+            box(f"**{title}**\n\n" + "\n".join(f"- {plain(t)}" for t in texts))
+    if entry.duplicate_of:
+        st.button(f"Open {entry.duplicate_of}", key=f"open twin {entry.order_id}", on_click=open_order,
+                  args=(entry.duplicate_of,))
+
+
+def add_line(form: str) -> None:
+    state[form] = [*state[form], max(state[form], default=-1) + 1]
+
+
+def drop_line(form: str, n: int) -> None:
+    state[form] = [other for other in state[form] if other != n]
+
+
+def change_form(entry: Entry, book: OrderBook, by: str | None) -> None:
+    """The order as boxes to fill in. Whatever Marlo is not sure of starts empty."""
+    checked = entry.checked
+    lines = checked.lines if checked else ()
+    form = f"change {entry.order_id} {entry.check_number}"  # a new check starts a new form
+    if form not in state:
+        state[form] = list(range(max(len(lines), 1)))
+    products = {p.product_id: p for p in book.shop.list_products()}
+    customers = {c.customer_id: c for c in book.shop.list_customers()}
+
+    picked = checked.customer_id if checked else None
+    if not picked and entry.message.sender:
+        found = book.shop.find_customer(entry.message.sender)
+        picked = found[0].customer_id if len(found) == 1 else None
+    first = [c for p in (checked.problems if checked else ()) if "customer" in p.kind for c in p.choices]
+    options = list(dict.fromkeys([*first, *customers]))
+    st.selectbox("Customer", options, index=options.index(picked) if picked else None, key=f"{form} customer",
+                 format_func=lambda id_: f"{customers[id_].name}, {customers[id_].area}",
+                 placeholder="Choose the customer")
+    for n in state[form]:
+        line = lines[n] if n < len(lines) else None
+        first = [c for p in (checked.problems if checked else ()) if p.line == n and "customer" not in p.kind
+                 for c in p.choices]
+        options = list(dict.fromkeys([*first, *products]))
+        with st.container(horizontal=True, vertical_alignment="bottom"):
+            product = st.selectbox(
+                f"Product for “{plain(line.written)}”" if line and line.written else "Product", options,
+                index=options.index(line.product_id) if line and line.product_id else None,
+                format_func=lambda id_: f"{products[id_].name} · {products[id_].name_hi}",
+                key=f"{form} product {n}", placeholder="Choose the product", width=250)
+            st.number_input("Quantity", min_value=0.0, step=1.0, format="%g", key=f"{form} quantity {n}", width=130,
+                            value=float(line.quantity) if line and line.quantity is not None else None)
+            units = [u.unit for u in products[product].units] if product else []
+            unit = line.unit if line and line.unit in units else units[0] if len(units) == 1 else None
+            st.selectbox("Unit", units, index=units.index(unit) if unit else None, placeholder="Unit", width=110,
+                         key=f"{form} unit {n} {product}", disabled=not units)
+            st.button("Remove", key=f"{form} remove {n}", on_click=drop_line, args=(form, n))
+    st.button("Add a line", key=f"{form} add", on_click=add_line, args=(form,))
+
+    whys = list(desk.CORRECTIONS) if checked else [desk.NOT_READ]
+    if checked:
+        whys.remove(desk.NOT_READ)
+    usual = desk.FOUND_OUT if checked and checked.status == "unclear" else None if checked else desk.NOT_READ
+    st.selectbox("Why are you changing it?", whys, index=whys.index(usual) if usual else None, key=f"{form} why",
+                 placeholder="Choose a reason")
+    st.text_input("Note (optional)", key=f"{form} why note")
+    st.button("Save and check again", type="primary", key=f"{form} save", disabled=not by, on_click=save_change,
+              args=(entry.order_id, entry.check_number, by, form))
+
+
+def reason_boxes(key: str, reasons: tuple[str, ...]) -> None:
+    st.selectbox("Reason", reasons, index=None, key=key, placeholder="Choose a reason")
+    st.text_input("Note", key=f"{key} note", placeholder="Needed for “Another reason”")
+
+
+def decide(entry: Entry, book: OrderBook, by: str | None) -> None:
+    id_, checked = entry.order_id, entry.checked
+    status = desk.standing(entry)
+    if status in ("clear", "stopped"):
+        if checked.customer_id is None:
+            st.info("This number belongs to no customer yet. If it is one of your customers, choose them under "
+                    "“Change this order”. A new customer has to be added to customers.csv first.")
+        elif status == "stopped":
+            st.text_input("Note for the history (optional)", key=f"note {id_}",
+                          placeholder="For example: paid by UPI just now")
+        label = "Approve" if status == "clear" else "Approve anyway"
+        st.button(f"{label}, {plain(rupees(checked.total))}", type="primary", key=f"approve {id_}",
+                  on_click=approve, args=(id_, entry.check_number, by),
+                  disabled=not by or checked.customer_id is None)
+    elif status == "not an order":
+        st.button("Close, it is not an order", type="primary", key=f"close {id_}", on_click=reject, disabled=not by,
+                  args=(id_, entry.check_number, by, desk.NOT_AN_ORDER))
+    elif status == "not read":
+        st.warning("Marlo has not read this message. Type the order in, or let Marlo try again.")
+        if st.button("Let Marlo try again", key=f"again {id_}"):
+            with st.spinner("Reading the message"):
+                hand_over(lambda: read_again(entry, book, reader.read, model_name()))
+            st.rerun()
+
+    title = {"not an order": "It is an order: type it in", "not read": "Type the order in",
+             "unclear": "Fill in what is missing"}.get(status, "Change this order")
+    with st.expander(title, expanded=status in ("unclear", "not read")):
+        change_form(entry, book, by)
+    if status != "not an order":
+        with st.expander("Reject this order"):
+            reason_boxes(f"reject {id_}", desk.REJECTIONS)
+            st.button("Reject", key=f"reject button {id_}", on_click=reject, disabled=not by,
+                      args=(id_, entry.check_number, by))
+
+
+def after_approval(entry: Entry, by: str | None) -> None:
+    id_ = entry.order_id
+    if entry.status == "approved":
+        st.button("Mark as delivered", type="primary", key=f"deliver {id_}", on_click=deliver, args=(id_, by),
+                  disabled=not by)
+        with st.expander("Cancel this order"):
+            reason_boxes(f"cancel {id_}", desk.CANCELLATIONS)
+            st.button("Cancel the order", key=f"cancel button {id_}", on_click=cancel, args=(id_, by),
+                      disabled=not by)
+    if entry.status == "delivered":
+        with st.expander("It was not delivered, or it came back"):
+            st.text_input("Reason", key=f"undo {id_}")
+            st.button("Undo the delivery", key=f"undo button {id_}", on_click=undo_delivery, args=(id_, by),
+                      disabled=not by)
+    if entry.status != "rejected":
+        with st.expander("Report a mistake in this order"):
+            st.radio("Who made it?", list(desk.MISTAKES), index=None, key=f"mistake {id_}")
+            st.text_input("What was wrong?", key=f"mistake {id_} note")
+            st.button("Report it", key=f"mistake button {id_}", on_click=report, args=(id_, by), disabled=not by)
+
+
+def order_page(entry: Entry, book: OrderBook, by: str | None) -> None:
+    st.button("Back to the list", icon=":material/arrow_back:", on_click=open_order, args=(None,))
+    label, color = desk.BADGES[desk.standing(entry)]
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.subheader(plain(desk.customer_name(entry, book.shop)), anchor=False, width="content")
+        st.badge(label, color=color)
+    with st.container(border=True):
+        st.text(entry.message.text)
+        st.caption(plain(f"{entry.order_id} · {entry.received_at:%d %b, %H:%M} · "
+                         f"{entry.message.sender or 'typed in by a clerk'}"))
+    if entry.checked and entry.checked.is_order:
+        if entry.checked.lines:
+            order_table(entry)
+        credit(entry, book)
+        if entry.status == "waiting":
+            problems(entry)
+    if entry.status not in ("waiting", "rejected"):
+        st.markdown(plain(desk.invoice_line(entry, book)))
+    if not by:
+        st.info("Choose your name at the top to decide.")
+    if entry.status == "waiting":
+        decide(entry, book, by)
+    else:
+        after_approval(entry, by)
+    with st.expander("History"):
+        st.markdown("\n".join(f"- {plain(f'{e.at:%d %b, %H:%M}')} · {plain(desk.step(e))}"
+                              for e in book.history(entry.order_id)))
+
+
+def order_list(entries: list[Entry], book: OrderBook) -> None:
+    for entry in entries[:MOST_SHOWN]:
+        label, color = desk.BADGES[desk.standing(entry)]
+        total = entry.checked.total if entry.checked else 0
+        with st.container(border=True, key=f"row {entry.order_id}"):
+            with st.container(horizontal=True, vertical_alignment="center"):
+                st.markdown(f"**{plain(desk.customer_name(entry, book.shop))}**", width="content")
+                st.badge(label, color=color)
+                st.space("stretch")
+                if total:
+                    st.markdown(f"**{plain(rupees(total))}**", width="content")
+                st.button("Open", key=f"open {entry.order_id}", on_click=open_order, args=(entry.order_id,))
+            st.markdown(plain(desk.one_line(entry.message.text)))
+            note = desk.headline(entry)
+            st.caption(plain(f"{entry.order_id} · {entry.received_at:%d %b, %H:%M}" + (f" · {note}" if note else "")))
+    if len(entries) > MOST_SHOWN:
+        st.caption(f"Showing {MOST_SHOWN} of {len(entries)}.")
+
+
+def model_name() -> str:
+    return os.environ.get("MARLO_MODEL") or reader.DEFAULT_MODEL
+
+
+def hand_over(read) -> None:
+    """Let Marlo read a message and open it, whatever came of it: the message itself is always kept."""
+    try:
+        open_order(read().order_id)
+    except NotSetUp as e:
+        say("error", f"The message is saved under “{VIEWS['decide']}”, but Marlo cannot read it now. {e}")
+    except (AlreadyDecided, RecordsUnavailable) as e:
+        say("error", str(e))
+
+
+def add_page(book: OrderBook) -> None:
+    senders = {f"{c.name}, {c.phone}": c.phone for c in book.shop.list_customers()}
+    with st.form("new message", clear_on_submit=False):
+        text = st.text_area("Message", placeholder="2 bori cheeni aur 5 kilo besan")
+        sender = st.selectbox("Who sent it?", list(senders), index=None, accept_new_options=True, key="sender",
+                              placeholder="Choose a customer or type a phone number",
+                              help="Leave it empty if you wrote the message down yourself and it says whose order it is.")
+        sent = st.form_submit_button("Read this message", type="primary")
+    if not sent:
+        return
+    phone = senders.get(sender, sender)
+    if not text.strip():
+        st.error("Paste or type the message first.")
+    elif phone and not desk.is_phone(phone):
+        st.error("Choose a customer from the list, or type a full phone number.")
+    else:
+        with st.spinner("Reading the message"):
+            hand_over(lambda: take(Message(text.strip(), phone), book, reader.read, model_name()))
+        st.rerun()
+
+
+def page(book: OrderBook) -> None:
+    left, right = st.columns([3, 2], vertical_alignment="bottom")
+    left.title("Approval desk", anchor=False)
+    staff = {p.name: f"{p.name} ({p.role})" for p in book.shop.list_staff()}
+    by = right.selectbox("You are", list(staff), index=None, format_func=staff.get, key="you",
+                         bind="query-params", placeholder="Choose your name")
+
+    everything = book.entries()
+    groups = {"decide": desk.queue([e for e in everything if e.status == "waiting"]),
+              "deliver": [e for e in everything if e.status == "approved"],
+              "closed": [e for e in reversed(everything) if e.status in ("delivered", "cancelled", "rejected")]}
+    view = st.segmented_control(
+        "Show", list(VIEWS), default="decide", required=True, key="view", label_visibility="collapsed",
+        format_func=lambda v: f"{VIEWS[v]} ({len(groups[v])})" if v in groups else VIEWS[v], on_change=show_view)
+    for kind, text in state.pop("said", []):
+        getattr(st, kind)(plain(text))
+
+    if state.get("order"):
+        order_page(book.get(state.order), book, by)
+    elif view == "add":
+        add_page(book)
+    elif groups[view]:
+        order_list(groups[view], book)
+    elif everything:
+        st.info({"decide": "Nothing is waiting for a decision.", "deliver": "Nothing is waiting to be delivered.",
+                 "closed": "No order has been closed yet."}[view])
+    else:
+        st.info("No messages yet. Add one, or try the desk with made-up examples. The examples need no AI.")
+        if st.button("Load the examples", type="primary"):
+            desk.add_examples(book)
+            st.rerun()
+
+
+st.set_page_config("Marlo", page_icon=":material/inventory_2:", layout="centered")
+try:
+    make_ready(database())
+    with OrderBook(database=database()) as the_book:
+        page(the_book)
+except (RecordsUnavailable, BadData, sqlite3.Error) as error:
+    st.error(plain(f"The shop's records cannot be read, so nothing can be decided now. {error}"))

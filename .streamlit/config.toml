@@ -1,0 +1,6 @@
+[client]
+toolbarMode = "viewer"
+showErrorDetails = "none"  # the details are in the terminal
+
+[browser]
+gatherUsageStats = false

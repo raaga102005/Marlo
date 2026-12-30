@@ -10,7 +10,8 @@ Indian wholesalers. It is built in 12 blocks: see [the block plan](docs/build-bl
 | 3. Reader | Built: 69 of the 70 open messages fully correct |
 | 4. Checker | Built: all 70 open messages matched correctly |
 | 5. Order book | Built: approving twice creates one order and one invoice |
-| 6 to 12 | Not started |
+| 6. Approval desk | Built: runs on your own computer, not online yet |
+| 7 to 12 | Not started |
 
 ## Block 1: Shop records
 
@@ -293,10 +294,62 @@ python order_book.py approve ORD-1 --check 1 --by Asha
 
 ### Not here yet
 
-- Nothing marks an order as delivered or cancels an approved one, so approved orders go on holding
-  stock and credit.
 - An unknown phone number needs a customer before its order can be approved. New customers are added
   in `data/kirana/customers.csv`.
-- Names are typed in, not logged in. Real logins are block 12.
+- Names are chosen, not logged in. Real logins are block 12.
 - Invoices are drafts with a due date from the customer's credit days. They have no tax and no
   official invoice number, and nothing is sent.
+
+## Block 6: Approval desk
+
+The screen where a person approves, changes or rejects each order, and later marks it delivered or
+cancelled. Made with Streamlit. Every button asks the Order book, which checks again and saves.
+
+![An order that needs a decision](docs/approval-desk.png)
+
+### Run it
+
+```
+pip install -r requirements.txt
+streamlit run approval_desk.py
+```
+
+It opens in the browser and builds the made-up shop on first use. Choose your name at the top, then
+press "Load the examples" to try it with 13 made-up messages. The examples use prepared answers and no
+AI. Adding a new message needs the Gemini key from block 3; without it, the order can be typed in.
+
+### What is on it
+
+| View | Shows |
+| --- | --- |
+| To decide | Waiting orders. Those with no known value come first, then the biggest, and messages that are not orders last |
+| To deliver | Approved orders, to mark delivered or cancel |
+| Closed | Delivered, cancelled and rejected orders, newest first |
+| Add a message | Paste a message and say who sent it |
+
+An order shows the customer's own words beside the products Marlo matched, the credit left, what has to
+be found out or decided, and the whole history.
+
+### Rules it keeps
+
+- Nothing can be decided until a name is chosen. The names are in `data/kirana/staff.csv`.
+- An unclear order has no approve button, only boxes to fill in. What Marlo is unsure of starts empty,
+  with the likely products first in the list.
+- A button acts on what was on the screen. If a colleague changed the order since, nothing is saved
+  and the new version is shown.
+- Every change asks why, and only "Marlo got it wrong" counts as Marlo's mistake in block 9. An approved
+  order can have a mistake reported later too.
+- Delivering takes the goods off the stock and adds the order to what the customer owes. It can be
+  undone, with a reason. Cancelling frees the stock and credit, and cancels the draft invoice.
+- Nothing a customer writes can become a link, a picture or formatting on the screen.
+
+### Good to know
+
+- Stock in `products.csv` is the last count. Marlo takes off what was delivered since. When you change
+  a product's number there and rebuild, that is a new count, and earlier deliveries are not taken off
+  again. So mark deliveries before you count.
+- An order book from block 5 is brought up to date by the build command, or by opening the desk.
+- Orders that came from `orders.csv` (LT-1101 to LT-1103 are undelivered) are changed in that file, not
+  on the desk.
+- Everyone who can open the page can choose any name, so keep it on your own computer or network and
+  use made-up data until block 12 adds logins.

@@ -9,6 +9,14 @@ CREATE TABLE shops (
     city    TEXT NOT NULL
 ) STRICT;
 
+-- Who may decide on orders. The desk shows these names; real logins come in block 12.
+CREATE TABLE staff (
+    shop_id TEXT NOT NULL REFERENCES shops,
+    name    TEXT NOT NULL,
+    role    TEXT NOT NULL,
+    PRIMARY KEY (shop_id, name)
+) STRICT;
+
 CREATE TABLE products (
     shop_id     TEXT NOT NULL REFERENCES shops,
     product_id  TEXT NOT NULL,
@@ -16,7 +24,7 @@ CREATE TABLE products (
     name_hi     TEXT NOT NULL,
     category    TEXT NOT NULL,
     base_unit   TEXT NOT NULL,                       -- stock is counted in this unit
-    stock_milli INTEGER NOT NULL CHECK (stock_milli >= 0),
+    stock_milli INTEGER NOT NULL CHECK (stock_milli >= 0),  -- as last counted; see deliveries
     PRIMARY KEY (shop_id, product_id)
 ) STRICT;
 
@@ -78,12 +86,13 @@ CREATE TABLE customer_nicknames (
 
 -- 'approved' = promised but not delivered yet: it holds stock and credit.
 -- 'delivered' = the stock has left and the customer owes for it.
+-- 'cancelled' = approved once, then called off: it holds nothing and nobody owes for it.
 CREATE TABLE orders (
     shop_id     TEXT NOT NULL,
     order_id    TEXT NOT NULL,
     customer_id TEXT NOT NULL,
     order_date  TEXT NOT NULL,
-    status      TEXT NOT NULL CHECK (status IN ('approved', 'delivered')),
+    status      TEXT NOT NULL CHECK (status IN ('approved', 'delivered', 'cancelled')),
     PRIMARY KEY (shop_id, order_id),
     FOREIGN KEY (shop_id, customer_id) REFERENCES customers
 ) STRICT;
@@ -118,7 +127,8 @@ CREATE TABLE payments (
 -- rebuilding the shop keeps it.
 
 -- Every message that came in, with its order number. A row here holds no stock or credit:
--- only approving it adds a row to `orders`, under the same number.
+-- only approving it adds a row to `orders`, under the same number. `status` is the decision;
+-- what became of an approved order is in `orders`.
 CREATE TABLE requests (
     shop_id      TEXT NOT NULL REFERENCES shops,
     order_id     TEXT NOT NULL,
@@ -160,9 +170,21 @@ CREATE TABLE invoices (
     created_at  TEXT NOT NULL,
     due_date    TEXT NOT NULL,
     total_paise INTEGER NOT NULL CHECK (total_paise >= 0),
-    status      TEXT NOT NULL CHECK (status = 'draft'),
+    status      TEXT NOT NULL CHECK (status IN ('draft', 'cancelled')),
     PRIMARY KEY (shop_id, order_id),
     FOREIGN KEY (shop_id, order_id) REFERENCES orders
 ) STRICT;
 
-PRAGMA user_version = 1;  -- 0 is a database from before the Order book
+-- What left the shop since the stock was last counted: one row per product of a delivered order.
+-- When a rebuild brings a new count for a product, its rows go, because the count includes them.
+CREATE TABLE deliveries (
+    shop_id        TEXT NOT NULL,
+    order_id       TEXT NOT NULL,
+    product_id     TEXT NOT NULL,
+    quantity_milli INTEGER NOT NULL CHECK (quantity_milli >= 0),  -- in base units
+    PRIMARY KEY (shop_id, order_id, product_id),
+    FOREIGN KEY (shop_id, order_id) REFERENCES orders,
+    FOREIGN KEY (shop_id, product_id) REFERENCES products
+) STRICT;
+
+PRAGMA user_version = 2;  -- 0 is from before the Order book, 1 from before the Approval desk
