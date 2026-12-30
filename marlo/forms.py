@@ -69,6 +69,55 @@ class Draft:
     customer_id: str | None = None
 
 
+# How serious a problem is
+ASK = "ask"        # not known: the customer, or a person, has to say
+DECIDE = "decide"  # known, but only a person may let it through
+NOTE = "note"      # worth seeing; stops nothing
+
+
+@dataclass(frozen=True)
+class Problem:
+    level: str
+    kind: str                       # a fixed name for code, such as "over_credit"
+    text: str                       # a sentence for the person
+    line: int | None = None         # which line, counted from 0; None for the whole order
+    choices: tuple[str, ...] = ()   # ids to pick from: products, substitutes or customers
+
+
+@dataclass(frozen=True)
+class CheckedLine:
+    product_id: str | None
+    quantity: Decimal | None
+    unit: str | None
+    written: str | None = None      # the customer's own words for the product
+    name: str | None = None         # the shop's name for it
+    price: Decimal | None = None    # rupees for one unit, today
+    total: Decimal | None = None    # rupees for the line
+
+
+@dataclass(frozen=True)
+class CheckedOrder:
+    """A priced order and everything wrong with it, from the Checker (block 4)."""
+    is_order: bool
+    lines: tuple[CheckedLine, ...] = ()
+    customer_id: str | None = None
+    total: Decimal = Decimal(0)     # of the lines that have a price
+    problems: tuple[Problem, ...] = ()
+
+    @property
+    def status(self) -> str:
+        """"not an order", "unclear" (something to ask), "stopped" (a person decides) or "clear"."""
+        if not self.is_order:
+            return "not an order"
+        levels = {p.level for p in self.problems}
+        return "unclear" if ASK in levels else "stopped" if DECIDE in levels else "clear"
+
+    @property
+    def draft(self) -> Draft:
+        return Draft(self.is_order, tuple(DraftLine(l.product_id, l.quantity, l.unit) for l in self.lines),
+                     self.customer_id)
+
+
 @dataclass(frozen=True)
 class Reply:
     """An answer and what the AI call behind it cost."""
