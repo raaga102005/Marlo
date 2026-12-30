@@ -7,3 +7,4 @@ __pycache__/
 # Hidden test messages stay out of this public repo until the final score is published.
 data/bench/hidden.csv
 bench-results.csv
+.env

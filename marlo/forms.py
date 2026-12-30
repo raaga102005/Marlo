@@ -7,6 +7,10 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
 
+class NotSetUp(Exception):
+    """A block cannot work at all until someone fixes its settings, such as a missing key."""
+
+
 def _quantity(value) -> Decimal | None:
     if value is None or value == "":
         return None
