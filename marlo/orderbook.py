@@ -12,22 +12,24 @@ saved, so two orders can never both be promised the last bag without a person se
 """
 
 import json
+import secrets
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 from marlo.checker import check_draft, rupees
 from marlo.forms import (ASK, DECIDE, NOTE, CheckedLine, CheckedOrder, Draft, DraftLine, Form, FormItem, Investigation,
                          Message, Problem, Suggestion)
+from marlo.people import INDIA, MARLO
+from marlo.people import person as _person, reason as _reason
 from marlo.records import NotFound, RecordsUnavailable, ShopRecords
 from marlo.records.lookups import DATABASE, _rupees, _words
+from marlo.trust import Trust
 
-INDIA = timezone(timedelta(hours=5, minutes=30))
-MARLO = "Marlo"  # how the history names steps no person took
 SAME_MESSAGE = timedelta(hours=24)
 
 
@@ -73,13 +75,16 @@ class Entry:
     question: str | None = None    # what the customer was asked, while nobody has the answer
     reply: str | None = None       # what the customer answered, until the order is corrected
     suggestion: Suggestion | None = None  # what the Investigator made of this very check
+    held_until: datetime | None = None    # when Marlo saves it without a person, unless one steps in
+    unchecked: bool = False               # Marlo saved it, and no person looked at it first
 
 
 @dataclass(frozen=True)
 class Event:
     at: datetime
-    action: str  # received, read, read_failed, checked, investigated, investigation_failed, asked, replied, corrected, changed, approved, rejected,
-                 # delivered, delivery_undone, cancelled or mistake_reported
+    action: str  # received, read, read_failed, checked, investigated, investigation_failed, held, sent_to_person,
+                 # hold_ended, asked, replied, corrected, changed, approved, rejected, delivered, delivery_undone,
+                 # cancelled or mistake_reported
     by: str
     reason: str | None
     model: str | None
@@ -148,19 +153,6 @@ def _scaled(value: Decimal, scale: int) -> int:
     return int(whole)
 
 
-def _person(name: str) -> str:
-    name = (name or "").strip()
-    if not name or name.casefold() == MARLO.casefold():
-        raise ValueError("A decision needs the name of the person who made it")
-    return name
-
-
-def _reason(text: str) -> str:
-    if not (text or "").strip():
-        raise ValueError("Give a reason")
-    return text.strip()
-
-
 def _with_warnings(entry: Entry, order: CheckedOrder) -> CheckedOrder:
     """Add what only the message can tell: that it came twice, or that it names another customer."""
     if not order.is_order:
@@ -193,8 +185,12 @@ def _differences(seen: CheckedOrder, now: CheckedOrder) -> list[str]:
 
 class OrderBook:
     def __init__(self, shop_id: str = "kirana", database: Path = DATABASE,
-                 now: Callable[[], datetime] = lambda: datetime.now(INDIA)):
+                 now: Callable[[], datetime] = lambda: datetime.now(INDIA),
+                 pick: Callable[[int], bool] = lambda one_in: secrets.randbelow(one_in) == 0):
+        """`pick` draws the one order in so many that a person checks at random."""
         self.shop_id = shop_id
+        self.trust = Trust(self)
+        self._pick = pick
         self.database = Path(database)
         self._now = now
         self.shop = ShopRecords(shop_id, database)  # its own read-only connection
@@ -206,7 +202,7 @@ class OrderBook:
             raise RecordsUnavailable(str(e)) from e
         try:
             self._db.execute("PRAGMA foreign_keys = ON")
-            if self._rows("PRAGMA user_version") != [(2,)]:
+            if self._rows("PRAGMA user_version") != [(3,)]:
                 raise RecordsUnavailable("This database is from an older Marlo. Your orders are safe. Run: python -m marlo.records.build")
         except Exception:
             self.close()
@@ -248,9 +244,12 @@ class OrderBook:
         self._db.execute(f"INSERT INTO {table} ({', '.join(values)}) VALUES ({', '.join('?' * len(values))})",
                          list(values.values()))
 
+    def time(self) -> datetime:
+        return self._now().astimezone(INDIA)
+
     def _event(self, order_id: str, action: str, by: str = MARLO, reason: str | None = None,
                detail: dict | None = None, model: str | None = None, cost_usd: Decimal | None = None) -> datetime:
-        at = self._now().astimezone(INDIA)
+        at = self.time()
         self._add("events", order_id=order_id, at=at.isoformat(), action=action, by=by, reason=reason, model=model,
                   cost_usd=None if cost_usd is None else str(cost_usd),
                   detail=None if detail is None else _dump(detail))
@@ -276,7 +275,7 @@ class OrderBook:
     def receive(self, message: Message) -> Entry:
         """Give a message its order number. The same words from the same sender within a day are marked."""
         with self._saving():
-            at = self._now().astimezone(INDIA)
+            at = self.time()
             earlier = [id_ for id_, text, when in self._rows(
                 "SELECT order_id, message, received_at FROM requests WHERE shop_id = :shop "
                 "AND sender IS :sender ORDER BY rowid DESC", sender=message.sender)
@@ -327,6 +326,57 @@ class OrderBook:
             self._event(order_id, "investigation_failed", reason=why, model=model)
         return self.get(order_id)
 
+    # Orders that may be saved without a person (block 9)
+
+    def choose(self, order_id: str) -> Entry:
+        """After the first check: start the wait of an order that may pass, or note why a person must look."""
+        with self._saving():
+            entry = self._waiting(order_id)
+            if any(e.action in ("held", "sent_to_person") for e in self.history(order_id)):
+                return entry  # chosen before a crash, and the draw is not repeated
+            verdict = self.trust.judge(entry, self._pick)
+            if verdict.alone:
+                until = self.time() + timedelta(minutes=self.trust.state().settings.wait_minutes)
+                self._event(order_id, "held", reason=verdict.why,
+                            detail={"check_number": entry.check_number, "until": until.isoformat()})
+            elif verdict.trusted:
+                self._event(order_id, "sent_to_person", reason=verdict.why)
+        return self.get(order_id)
+
+    def save_alone(self, order_id: str) -> "Decision | Entry":
+        """Save an order whose wait is over. Judged and checked again first, and any doubt sends it to a person."""
+        with self._saving():
+            entry = self._waiting(order_id)
+            if entry.held_until is None or self.time() < entry.held_until:
+                return entry
+            verdict = self.trust.judge(entry)
+            try:
+                fresh = _check_again(entry, self.shop)
+            except NotFound as e:  # a product or unit was taken out of the records meanwhile
+                verdict = replace(verdict, alone=False, why=str(e))
+            if not verdict.alone:
+                self._event(order_id, "hold_ended", reason=verdict.why)
+            elif changed := _differences(entry.checked, fresh):
+                self._save_check(entry, fresh, "changed", reason=" ".join(changed))
+            else:
+                self._save_order(entry, fresh, MARLO, verdict.why)
+        entry = self.get(order_id)
+        return entry if entry.status == "waiting" else self._decision(entry, already_done=False)
+
+    def stop_hold(self, order_id: str, by: str) -> Entry:
+        """A person wants to decide this one. It waits for them, however long that takes."""
+        by = _person(by)
+        with self._saving():
+            if self._waiting(order_id).held_until:
+                self._event(order_id, "hold_ended", by, "A person will decide.")
+        return self.get(order_id)
+
+    def _end_holds(self, customer_id: str | None, why: str) -> None:
+        """Send every order in its wait to a person, or only one customer's."""
+        for entry in self.entries("waiting"):
+            if entry.held_until and customer_id in (None, entry.checked.customer_id):
+                self._event(entry.order_id, "hold_ended", reason=why)
+
     @staticmethod
     def _as_seen(entry: Entry, check_number: int | None) -> None:
         if check_number not in (None, entry.check_number):
@@ -372,6 +422,8 @@ class OrderBook:
             self._as_seen(entry, check_number)
             checked = _with_warnings(entry, check_draft(draft, self.shop))
             self._save_check(entry, checked, "corrected", by, reason, marlos_mistake=bool(marlos_mistake))
+            if marlos_mistake:
+                self.trust._mistake(order_id)
         return self.get(order_id)
 
     def approve(self, order_id: str, check_number: int, by: str, reason: str | None = None) -> Decision:
@@ -424,8 +476,12 @@ class OrderBook:
         self._rows("UPDATE requests SET status = 'approved', checked = :checked "
                    "WHERE shop_id = :shop AND order_id = :id", checked=_dump(asdict(order)), id=order_id)
 
-    def reject(self, order_id: str, by: str, reason: str, check_number: int | None = None) -> Decision:
-        """Close it without an order. Also for greetings, payments and other messages that are not orders."""
+    def reject(self, order_id: str, by: str, reason: str, check_number: int | None = None,
+               marlos_mistake: bool = False) -> Decision:
+        """Close it without an order. Also for greetings, payments and other messages that are not orders.
+
+        `marlos_mistake` is for a message that Marlo took for an order and that was none.
+        """
         by, reason = _person(by), _reason(reason)
         with self._saving():
             entry = self.get(order_id)
@@ -434,7 +490,9 @@ class OrderBook:
             self._as_seen(self._waiting(order_id), check_number)
             self._rows("UPDATE requests SET status = 'rejected' WHERE shop_id = :shop AND order_id = :id",
                        id=order_id)
-            self._event(order_id, "rejected", by, reason)
+            self._event(order_id, "rejected", by, reason, {"marlos_mistake": True} if marlos_mistake else None)
+            if marlos_mistake:
+                self.trust._mistake(order_id)
         return self._decision(self.get(order_id), already_done=False)
 
     def _decision(self, entry: Entry, already_done: bool, action: str | None = None) -> Decision:
@@ -444,12 +502,13 @@ class OrderBook:
 
     # After approval
 
-    def _move(self, entry: Entry, now: str, to: str, action: str, by: str, reason: str | None = None) -> None:
+    def _move(self, entry: Entry, now: str, to: str, action: str, by: str, reason: str | None = None,
+              detail: dict | None = None) -> None:
         if entry.status != now:
             raise WrongStep(f"{entry.order_id} is {entry.status}, not {now}. Nothing was saved.", entry)
         self._rows("UPDATE orders SET status = :to WHERE shop_id = :shop AND order_id = :id",
                    to=to, id=entry.order_id)
-        self._event(entry.order_id, action, by, reason)
+        self._event(entry.order_id, action, by, reason, detail)
 
     def deliver(self, order_id: str, by: str) -> Decision:
         """The goods have left: they come off the stock, and the customer owes for them."""
@@ -476,47 +535,58 @@ class OrderBook:
             self._rows("DELETE FROM deliveries WHERE shop_id = :shop AND order_id = :id", id=order_id)
         return self._decision(self.get(order_id), already_done=False, action="delivery_undone")
 
-    def cancel(self, order_id: str, by: str, reason: str) -> Decision:
+    def cancel(self, order_id: str, by: str, reason: str, marlos_mistake: bool = False) -> Decision:
         """Call off an approved order. Its stock and credit are free again, and its invoice is cancelled."""
         by, reason = _person(by), _reason(reason)
         with self._saving():
             entry = self.get(order_id)
             if entry.status == "cancelled":
                 return self._decision(entry, already_done=True)
-            self._move(entry, "approved", "cancelled", "cancelled", by, reason)
+            self._move(entry, "approved", "cancelled", "cancelled", by, reason,
+                       {"marlos_mistake": True} if marlos_mistake else None)
+            if marlos_mistake:
+                self.trust._mistake(order_id)
             self._rows("UPDATE invoices SET status = 'cancelled' WHERE shop_id = :shop AND order_id = :id",
                        id=order_id)
         return self._decision(self.get(order_id), already_done=False)
 
     def report_mistake(self, order_id: str, by: str, reason: str, marlos_mistake: bool) -> Entry:
-        """Something in an approved order turned out wrong. It only goes in the history, for block 9."""
+        """Something in an approved order turned out wrong. Marlo's own mistake sends the customer back to level 1."""
         by, reason = _person(by), _reason(reason)
         with self._saving():
             entry = self.get(order_id)
             if entry.status in ("waiting", "rejected"):
                 raise WrongStep(f"{order_id} is {entry.status}, so there is no saved order to report.", entry)
             self._event(order_id, "mistake_reported", by, reason, {"marlos_mistake": bool(marlos_mistake)})
+            if marlos_mistake:
+                self.trust._mistake(order_id)
         return self.get(order_id)
 
     # Looking things up
 
     _ENTRY = ("SELECT * FROM (SELECT r.order_id, received_at, message, sender, coalesce(o.status, r.status) AS status, "
-              "duplicate_of, form, checked, check_number, talk.action, talk.reason, found.detail "
+              "duplicate_of, form, checked, check_number, talk.action, talk.reason, found.detail, "
+              "hold.action, hold.detail, alone.order_id IS NOT NULL "
               "FROM requests r LEFT JOIN orders o USING (shop_id, order_id) "
               # the latest of these for each order: SQLite takes the other columns from the row with the max
               "LEFT JOIN (SELECT order_id, action, reason, max(event_id) FROM events WHERE shop_id = :shop "
               "AND action IN ('asked', 'replied', 'corrected') GROUP BY order_id) talk USING (order_id) "
               "LEFT JOIN (SELECT order_id, detail, max(event_id) FROM events WHERE shop_id = :shop "
               "AND action = 'investigated' GROUP BY order_id) found USING (order_id) "
+              "LEFT JOIN (SELECT order_id, action, detail, max(event_id) FROM events WHERE shop_id = :shop "
+              "AND action IN ('held', 'hold_ended', 'asked', 'corrected', 'changed') GROUP BY order_id) hold USING (order_id) "
+              "LEFT JOIN (SELECT DISTINCT order_id FROM events WHERE shop_id = :shop "
+              f"AND action = 'approved' AND by = '{MARLO}') alone USING (order_id) "
               "WHERE r.shop_id = :shop ORDER BY r.rowid) ")
 
     @staticmethod
     def _entry(row: tuple) -> Entry:
-        order_id, received_at, text, sender, status, duplicate_of, form, checked, number, talk, words, found = row
+        order_id, received_at, text, sender, status, duplicate_of, form, checked, number, talk, words, found, hold, held, alone = row
+        until = json.loads(held)["until"] if status == "waiting" and hold == "held" else None
         return Entry(order_id, datetime.fromisoformat(received_at), Message(text, sender), status, duplicate_of,
                      _load_form(form), _load_checked(checked), number,
                      words if talk == "asked" else None, words if talk == "replied" else None,
-                     _load_suggestion(found, number))
+                     _load_suggestion(found, number), until and datetime.fromisoformat(until), bool(alone))
 
     def get(self, order_id: str) -> Entry:
         rows = self._rows(self._ENTRY + "WHERE order_id = :id", id=order_id)

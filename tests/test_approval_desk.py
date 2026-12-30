@@ -1,6 +1,7 @@
 """The Approval desk, used the way a person would: open an order, press a button, read what it says."""
 
 import re
+from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -10,7 +11,8 @@ from streamlit.testing.v1 import AppTest
 from marlo import desk, reader
 from marlo.bench.cases import load_open
 from marlo.forms import Draft, DraftLine, Form, FormItem, Message, NotSetUp, Reply
-from marlo.orderbook import OrderBook
+from marlo.orderbook import INDIA, OrderBook
+from marlo.practice import practise
 from marlo.reader import ReaderFailed
 from marlo.records.build import build
 from marlo.flow import take
@@ -352,3 +354,69 @@ def test_a_drafted_question_is_ready_to_send_and_stays_after_a_part_is_filled_in
     assert at.text_area(key=f"ask {id_}").value == "Kaunsa chana?"
     press(at, f"ask button {id_}")
     assert book.get(id_).question == "Kaunsa chana?"
+
+
+# Trust (block 9)
+
+@pytest.fixture
+def trusted(book):
+    """Sharma Kirana Store has 20 clean orders, and a practice report is there to read."""
+    for n in range(20):
+        id_ = new(book, ("cheeni", 1, "kg"), text=f"number {n}")
+        book.approve(id_, 1, RAVI)
+    return book
+
+
+def test_the_owner_moves_a_customer_up_and_anyone_can_switch_it_off(trusted):
+    at = press(start(RAVI, view="trust"), "example report")
+    assert "prepared beforehand" in said(at) and "raise sharma-kirana" not in keys(at)
+    assert "Only the owner" in said(press(at, "accept report"))
+    at = press(start(view="trust"), "accept report")
+    at = press(at, "raise sharma-kirana")
+    assert "may save small orders of Sharma Kirana Store" in said(at)
+
+    id_ = new(trusted, ("cheeni", 5, "kg"))
+    at = press(start(RAVI), f"open {id_}")
+    assert any("Marlo saves this order at" in m.value for m in at.markdown)
+    assert "now waits for your decision" in said(press(at, f"stop {id_}"))
+
+    trusted.reject(id_, RAVI, "test")
+    second = new(trusted, ("cheeni", 5, "kg"), text="another")
+    assert trusted.get(second).held_until or trusted.history(second)[-1].action == "sent_to_person"  # one in ten
+    at = press(start(RAVI, view="trust"), "stop all")
+    assert "Every order goes to a person now" in said(at) and trusted.get(second).held_until is None
+    assert "Only the owner" in said(press(at, "allow"))
+
+
+def test_an_order_saved_by_marlo_is_shown_and_a_mistake_in_it_ends_the_trust(trusted, database, monkeypatch):
+    practise(trusted, None, "")
+    trusted.trust.accept_report(1, ASHA)
+    trusted.trust.raise_level("sharma-kirana", ASHA)
+    early = datetime.now(INDIA) - timedelta(hours=1)
+    with OrderBook(database=database, now=lambda: early, pick=lambda one_in: False) as past:
+        id_ = new(past, ("cheeni", 5, "kg"))
+    at = start(view="deliver")
+    assert f"Marlo saved {id_}" in said(at) and trusted.get(id_).unchecked
+    assert any("nobody checked it" in c.value for c in at.caption)
+    at = press(at, f"open {id_}")
+    at.radio(key=f"mistake {id_}").set_value("Marlo got it wrong")
+    at.text_input(key=f"mistake {id_} note").set_value("It was 50 kg")
+    press(ok(at.run()), f"mistake button {id_}")
+    assert trusted.trust.state().level("sharma-kirana") == 1
+
+
+def test_the_limits_can_be_changed_by_the_owner_only(trusted):
+    for who, limit in ((RAVI, 50), (ASHA, 200)):
+        at = start(who, view="trust")
+        at.number_input(key="set limit").set_value(200)
+        press(ok(at.run()), "save limits")
+        assert trusted.trust.state().settings.limit == limit
+
+
+def test_calling_a_clear_order_no_order_counts_as_marlos_mistake(book):
+    for items, mistakes in ((("cheeni", 1, "bori"), 1), (("dal", 5, "kg"), 1)):  # Marlo had asked about the dal
+        id_ = new(book, items)
+        at = press(start(), f"open {id_}")
+        at.selectbox(key=f"reject {id_}").set_value(desk.NOT_AN_ORDER)
+        press(ok(at.run()), f"reject button {id_}")
+        assert book.get(id_).status == "rejected" and book.trust.record("sharma-kirana").mistakes == mistakes

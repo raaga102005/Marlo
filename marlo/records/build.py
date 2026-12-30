@@ -98,7 +98,7 @@ def _has_book(database: Path) -> bool:
             version = db.execute("PRAGMA user_version").fetchone()[0]
     except sqlite3.Error as e:
         raise BadData(f"{database} cannot be read, and may hold saved orders. Move it away first: {e}") from e
-    if version not in (0, 1, 2):
+    if version not in (0, 1, 2, 3):
         raise BadData(f"{database} was made by a newer Marlo")
     return version > 0
 
@@ -118,14 +118,15 @@ def _copy_booked(draft: sqlite3.Connection, database: Path) -> None:
 
 
 def _upgrade(database: Path) -> None:
-    """Bring an order book from block 5 up to today's tables. Every row is kept."""
+    """Bring an older order book up to today's tables. Every row is kept."""
     with closing(sqlite3.connect(database, isolation_level=None)) as db, closing(sqlite3.connect(":memory:")) as new:
         new.executescript(SCHEMA.read_text(encoding="utf-8"))
-        tables = dict(new.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL"))
+        tables = dict(new.execute("SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL"))
         db.execute("PRAGMA foreign_keys = OFF")  # or dropping `orders` would empty the tables that refer to it
         try:
             db.execute("BEGIN IMMEDIATE")
-            if db.execute("PRAGMA user_version").fetchone()[0] == 1:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version == 1:
                 for table in ("staff", "deliveries"):
                     db.execute(tables[table])
                 for table in ("orders", "invoices"):  # SQLite cannot change a CHECK in place
@@ -135,7 +136,10 @@ def _upgrade(database: Path) -> None:
                     db.execute(f"ALTER TABLE {table}_new RENAME TO {table}")
                 if db.execute("PRAGMA foreign_key_check").fetchone():
                     raise sqlite3.IntegrityError("the saved orders do not fit together")
-                db.execute("PRAGMA user_version = 2")
+            if version < 3:
+                for name in ("trust_events", "trust_events_never_change", "trust_events_never_go", "practice_reports"):
+                    db.execute(tables[name])
+                db.execute("PRAGMA user_version = 3")
             db.execute("COMMIT")
         except sqlite3.Error as e:
             if db.in_transaction:

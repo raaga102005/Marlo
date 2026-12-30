@@ -5,6 +5,8 @@
     python order_book.py show ORD-1
     python order_book.py approve ORD-1 --check 1 --by Asha
     python order_book.py reject ORD-1 --by Asha --reason "Customer cancelled"
+    python order_book.py release                        saves the orders whose wait is over (block 9)
+    python order_book.py stop --by Asha                 nothing is saved without a person any more
 
 `add` needs the Gemini key. --check is the check number that `show` prints.
 """
@@ -55,6 +57,8 @@ def main(arguments: list[str]) -> str:
     add.add_argument("text")
     add.add_argument("--from", dest="sender", help="the customer's phone number")
     commands.add_parser("list")
+    commands.add_parser("release")
+    commands.add_parser("stop").add_argument("--by", required=True)
     commands.add_parser("show").add_argument("order")
     approve, reject = commands.add_parser("approve"), commands.add_parser("reject")
     for command in (approve, reject):
@@ -68,6 +72,13 @@ def main(arguments: list[str]) -> str:
             with OrderFlow(book, model=os.environ.get("MARLO_MODEL") or DEFAULT_MODEL,
                            investigator=make_investigator()) as flow:
                 return describe(flow.take(Message(o.text, o.sender)), book)
+        if o.command == "release":
+            with OrderFlow(book) as flow:
+                return "\n".join(f"{e.order_id} {'saved by Marlo' if e.unchecked else 'needs a person'}"
+                                 for e in flow.release()) or "No order was due."
+        if o.command == "stop":
+            book.trust.stop(o.by)
+            return "Marlo saves nothing without a person now. The owner can switch it on again on the desk."
         if o.command == "list":
             return "\n".join(
                 f"{e.order_id:<8}{e.status:<10}{e.checked.status if e.checked else 'not checked':<14}"

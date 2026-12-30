@@ -187,4 +187,32 @@ CREATE TABLE deliveries (
     FOREIGN KEY (shop_id, product_id) REFERENCES products
 ) STRICT;
 
-PRAGMA user_version = 2;  -- 0 is from before the Order book, 1 from before the Approval desk
+-- How far Marlo is trusted (block 9). Levels, the owner's settings and the off switch are worked out
+-- from these rows, which are only ever added. The track record itself is counted from `events`.
+CREATE TABLE trust_events (
+    trust_event_id INTEGER PRIMARY KEY,
+    shop_id     TEXT NOT NULL REFERENCES shops,
+    at          TEXT NOT NULL,
+    action      TEXT NOT NULL,
+    by          TEXT NOT NULL,                       -- a person's name, or 'Marlo'
+    customer_id TEXT,                                -- empty when it is about the whole shop
+    reason      TEXT,
+    detail      TEXT
+) STRICT;
+
+CREATE TRIGGER trust_events_never_change BEFORE UPDATE ON trust_events
+BEGIN SELECT RAISE(ABORT, 'history cannot be changed'); END;
+CREATE TRIGGER trust_events_never_go BEFORE DELETE ON trust_events
+BEGIN SELECT RAISE(ABORT, 'history cannot be deleted'); END;
+
+-- Marlo's answers to a shop's past messages, compared with the orders the shop recorded.
+CREATE TABLE practice_reports (
+    shop_id   TEXT NOT NULL REFERENCES shops,
+    report_id INTEGER NOT NULL,
+    at        TEXT NOT NULL,
+    read_by   TEXT NOT NULL,                         -- the AI model, or that the answers were prepared
+    results   TEXT NOT NULL,                         -- one entry for each message, as JSON
+    PRIMARY KEY (shop_id, report_id)
+) STRICT;
+
+PRAGMA user_version = 3;  -- 0 is from before the Order book, 1 from before the Approval desk, 2 from before Trust

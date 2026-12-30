@@ -190,6 +190,7 @@ def test_the_steps_and_who_may_reach_them():
     edges = {(e.source, e.target) for e in flow_module._graph().compile().get_graph().edges}
     assert all((a, PERSON) in edges for a in ACTIONS)
     assert {source for source, target in edges if target == "approve"} == {PERSON}  # no other way in
+    assert {source for source, target in edges if target == "save_alone"} == {PERSON}  # only after a wait
 
 
 def test_a_correction_comes_back_to_a_person(book, flow):
