@@ -69,12 +69,14 @@ class Entry:
     form: Form | None              # what the AI read
     checked: CheckedOrder | None   # the latest check, with any correction
     check_number: int              # which check that is; approve() asks for it
+    question: str | None = None    # what the customer was asked, while nobody has the answer
+    reply: str | None = None       # what the customer answered, until the order is corrected
 
 
 @dataclass(frozen=True)
 class Event:
     at: datetime
-    action: str  # received, read, read_failed, checked, corrected, changed, approved, rejected,
+    action: str  # received, read, read_failed, checked, asked, replied, corrected, changed, approved, rejected,
                  # delivered, delivery_undone, cancelled or mistake_reported
     by: str
     reason: str | None
@@ -178,6 +180,7 @@ class OrderBook:
     def __init__(self, shop_id: str = "kirana", database: Path = DATABASE,
                  now: Callable[[], datetime] = lambda: datetime.now(INDIA)):
         self.shop_id = shop_id
+        self.database = Path(database)
         self._now = now
         self.shop = ShopRecords(shop_id, database)  # its own read-only connection
         try:
@@ -294,12 +297,36 @@ class OrderBook:
             self._save_check(entry, _with_warnings(replace(entry, checked=None), checked), "checked")
         return self.get(order_id)
 
-    # Decisions
-
     @staticmethod
     def _as_seen(entry: Entry, check_number: int | None) -> None:
         if check_number not in (None, entry.check_number):
             raise Changed(f"Someone has changed {entry.order_id} since you opened it. Nothing was saved.", entry)
+
+    def ask_customer(self, order_id: str, question: str, by: str, check_number: int | None = None) -> Entry:
+        """Note what a person asked the customer. Marlo sends nothing. The order can still be decided meanwhile."""
+        by = _person(by)
+        if not (question or "").strip():
+            raise ValueError("Write down what you asked")
+        with self._saving():
+            entry = self._waiting(order_id)
+            self._as_seen(entry, check_number)
+            if entry.question != question.strip():  # the same one again is a repeated request
+                self._event(order_id, "asked", by, question.strip())
+        return self.get(order_id)
+
+    def customer_replied(self, order_id: str, reply: str, by: str) -> Entry:
+        """Keep the customer's answer with the order. A person still puts it into the order with correct()."""
+        by = _person(by)
+        if not (reply or "").strip():
+            raise ValueError("Write down what the customer answered")
+        with self._saving():
+            entry = self._waiting(order_id)
+            if entry.question is None:
+                raise WrongStep(f"No question to the customer is open for {order_id}. Nothing was saved.", entry)
+            self._event(order_id, "replied", by, reply.strip())
+        return self.get(order_id)
+
+    # Decisions
 
     def correct(self, order_id: str, draft: Draft, by: str, reason: str, marlos_mistake: bool,
                 check_number: int | None = None) -> Entry:
@@ -444,14 +471,19 @@ class OrderBook:
     # Looking things up
 
     _ENTRY = ("SELECT * FROM (SELECT r.order_id, received_at, message, sender, coalesce(o.status, r.status) AS status, "
-              "duplicate_of, form, checked, check_number FROM requests r LEFT JOIN orders o USING (shop_id, order_id) "
+              "duplicate_of, form, checked, check_number, talk.action, talk.reason "
+              "FROM requests r LEFT JOIN orders o USING (shop_id, order_id) "
+              # the latest of these for each order: SQLite takes the other columns from the row with the max
+              "LEFT JOIN (SELECT order_id, action, reason, max(event_id) FROM events WHERE shop_id = :shop "
+              "AND action IN ('asked', 'replied', 'corrected') GROUP BY order_id) talk USING (order_id) "
               "WHERE r.shop_id = :shop ORDER BY r.rowid) ")
 
     @staticmethod
     def _entry(row: tuple) -> Entry:
-        order_id, received_at, text, sender, status, duplicate_of, form, checked, number = row
+        order_id, received_at, text, sender, status, duplicate_of, form, checked, number, talk, words = row
         return Entry(order_id, datetime.fromisoformat(received_at), Message(text, sender), status, duplicate_of,
-                     _load_form(form), _load_checked(checked), number)
+                     _load_form(form), _load_checked(checked), number,
+                     words if talk == "asked" else None, words if talk == "replied" else None)
 
     def get(self, order_id: str) -> Entry:
         rows = self._rows(self._ENTRY + "WHERE order_id = :id", id=order_id)

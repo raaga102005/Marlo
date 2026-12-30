@@ -5,11 +5,11 @@ from decimal import Decimal
 
 from marlo.bench.cases import load_open
 from marlo.checker import rupees
+from marlo.flow import take
 from marlo.forms import ASK, DECIDE, Form, FormItem, Message, Reply
 from marlo.orderbook import Entry, Event, OrderBook
 from marlo.reader import ReaderFailed
 from marlo.records import ShopRecords
-from marlo.run import take
 
 # Why a person changed an order, and whether that counts as Marlo's mistake in block 9.
 FOUND_OUT = "The message was unclear, and I found out"
@@ -30,6 +30,7 @@ MISTAKES = {"Marlo got it wrong": True, "We did, or the customer did": False}
 BADGES = {  # what the list says about an order, and its colour
     "not read": ("Type it in", "red"),
     "unclear": ("Needs an answer", "violet"),
+    "asked": ("Waiting for the customer", "yellow"),
     "stopped": ("Check first", "orange"),
     "clear": ("Ready to approve", "green"),
     "not an order": ("Not an order", "gray"),
@@ -65,7 +66,12 @@ def number(value: Decimal) -> str:
 
 
 def standing(entry: Entry) -> str:
-    """A key of BADGES: the decision, or what a waiting order needs."""
+    """A key of BADGES: the decision, or what a waiting order is waiting for."""
+    return "asked" if entry.status == "waiting" and entry.question else needs(entry)
+
+
+def needs(entry: Entry) -> str:
+    """The same, but for an order whose customer was asked, still what the order needs."""
     if entry.status != "waiting":
         return entry.status
     return entry.checked.status if entry.checked else "not read"
@@ -74,20 +80,28 @@ def standing(entry: Entry) -> str:
 def queue(entries: list[Entry]) -> list[Entry]:
     """Waiting orders in the order to look at them: value unknown, then most rupees, then the rest.
 
+    Orders waiting for a customer come after those a person can work on now.
+
     Block 9 puts the chance of a mistake into this. Until then every order counts as equally likely
     to be wrong, so the biggest one has the most rupees at risk.
     """
     def key(entry: Entry):
         checked = entry.checked
         if checked and not checked.is_order:
-            return 2, Decimal(0)
+            return 3, Decimal(0)
+        if entry.question:
+            return 2, -(checked.total if checked else Decimal(0))
         return (1, -checked.total) if checked and checked.total else (0, Decimal(0))
     return sorted(entries, key=key)
 
 
 def headline(entry: Entry) -> str | None:
     """The first thing to know about a waiting order, for the list."""
-    if entry.status != "waiting" or not entry.checked:
+    if entry.status != "waiting":
+        return None
+    if entry.question or entry.reply:
+        return one_line(f"Asked: {entry.question}" if entry.question else f"The customer answered: {entry.reply}")
+    if not entry.checked:
         return None
     problems = sorted((p for p in entry.checked.problems if p.level in (ASK, DECIDE)),
                       key=lambda p: p.level != ASK)
@@ -113,6 +127,8 @@ def step(event: Event) -> str:
         "read": "The AI read it",
         "read_failed": "The AI could not read it",
         "checked": "Checked against the shop's records",
+        "asked": f"{event.by} asked the customer",
+        "replied": f"The customer answered, noted by {event.by}",
         "corrected": f"Changed by {event.by}",
         "changed": "Not approved, because something had changed",
         "approved": f"Approved by {event.by}",

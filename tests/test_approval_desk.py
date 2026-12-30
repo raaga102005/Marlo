@@ -13,7 +13,7 @@ from marlo.forms import Draft, DraftLine, Form, FormItem, Message, NotSetUp, Rep
 from marlo.orderbook import OrderBook
 from marlo.reader import ReaderFailed
 from marlo.records.build import build
-from marlo.run import take
+from marlo.flow import take
 
 APP = str(Path(__file__).parents[1] / "approval_desk.py")
 SHARMA, STRANGER = "+91 00000 00001", "+91 00000 00099"
@@ -190,6 +190,27 @@ def test_an_unknown_number_needs_a_customer_first(book):
     assert at.button(key=f"approve {id_}").disabled and "no customer yet" in said(at)
 
 
+def test_an_order_can_wait_for_the_customers_answer(book):
+    id_ = new(book, ("dal", 5, "kg"))
+    at = start(order=id_)
+    assert "Write down what you asked" in said(press(at, f"ask button {id_}"))
+    at.text_area(key=f"ask {id_}").set_value("Toor **or** chana?")
+    at = press(at, f"ask button {id_}")
+    assert "send the question yourself" in said(at) and desk.standing(book.get(id_)) == "asked"
+    assert "Toor \\*\\*or" in " ".join(m.value for m in at.markdown)
+    at.text_area(key=f"reply {id_}").set_value("toor")
+    at = press(at, f"reply button {id_}")
+    assert "The customer answered" in said(at) and "toor" in said(at)
+    assert desk.standing(book.get(id_)) == "unclear" and "toor" in desk.headline(book.get(id_))
+    assert f"ask button {id_}" in keys(at)
+
+
+def test_the_desk_finishes_a_message_that_was_cut_off(book, monkeypatch):
+    monkeypatch.setattr(reader, "read", lambda m: Reply(SUGAR))
+    id_ = book.receive(Message("2 bori cheeni", SHARMA)).order_id
+    assert f"approve {id_}" in keys(start(order=id_))
+
+
 # Adding messages
 
 def send(monkeypatch, answer, text="2 bori cheeni", sender=f"Sharma Kirana Store, {SHARMA}"):
@@ -275,6 +296,8 @@ def test_the_biggest_order_comes_first_and_greetings_last(book):
     small, big = new(book, ("cheeni", 1, "bori")), new(book, ("cheeni", 5, "bori"))
     unknown = new(book, ("dal", 5, "kg"))
     assert [e.order_id for e in desk.queue(book.entries())] == [unknown, big, small, hello]
+    book.ask_customer(unknown, "Which dal?", ASHA)
+    assert [e.order_id for e in desk.queue(book.entries())] == [big, small, unknown, hello]
 
 
 def test_nothing_in_a_message_becomes_formatting():

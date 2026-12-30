@@ -2,7 +2,8 @@
 
     streamlit run approval_desk.py
 
-Every button only asks the Order book (block 5), which checks again and does the saving.
+Every button only asks the Order flow (block 7) or the Order book (block 5), which checks again and
+does the saving.
 A button carries the check number that was on the screen when it was drawn, never a newer one, so
 nobody can approve something they have not seen.
 """
@@ -19,12 +20,12 @@ import streamlit as st
 from marlo import desk, reader
 from marlo.checker import rupees
 from marlo.desk import plain
+from marlo.flow import Busy, OrderFlow
 from marlo.forms import ASK, DECIDE, NOTE, Draft, DraftLine, Message, NotSetUp
 from marlo.orderbook import AlreadyDecided, CannotApprove, Changed, Decision, Entry, OrderBook, WrongStep
 from marlo.records import NotFound, RecordsUnavailable
 from marlo.records.build import BadData, build
 from marlo.records.lookups import DATABASE
-from marlo.run import read_again, take
 
 state = st.session_state
 VIEWS = {"decide": "To decide", "deliver": "To deliver", "closed": "Closed", "add": "Add a message"}
@@ -50,6 +51,21 @@ def make_ready(path: Path) -> None:
         build(database=path)
 
 
+@st.cache_resource(show_spinner="Finishing what Marlo was doing when it stopped")
+def catch_up(path: Path) -> None:
+    """Once after every start."""
+    with OrderBook(database=path) as book, a_flow(book) as flow:
+        flow.catch_up()
+
+
+def model_name() -> str:
+    return os.environ.get("MARLO_MODEL") or reader.DEFAULT_MODEL
+
+
+def a_flow(book: OrderBook) -> OrderFlow:
+    return OrderFlow(book, reader.read, model_name())
+
+
 # Buttons. Streamlit runs these before it draws the page again.
 
 def say(kind: str, text: str) -> None:
@@ -71,7 +87,7 @@ def ask_book(do, done) -> None:
             answer = do(book)
     except Changed as e:
         say("warning", f"{e} Look at it again before you decide.")
-    except (AlreadyDecided, CannotApprove, WrongStep, NotFound, RecordsUnavailable, ValueError) as e:
+    except (AlreadyDecided, Busy, CannotApprove, WrongStep, NotFound, RecordsUnavailable, ValueError) as e:
         say("error", str(e))
     else:
         if isinstance(answer, Decision) and answer.already_done:
@@ -83,8 +99,16 @@ def ask_book(do, done) -> None:
             open_order(None)
 
 
+def ask_flow(do, done) -> None:
+    """The same, for an order that is still waiting: the flow moves it to its next step."""
+    def through(book: OrderBook):
+        with a_flow(book) as flow:
+            return do(flow)
+    ask_book(through, done)
+
+
 def approve(order_id: str, check_number: int, by: str) -> None:
-    ask_book(lambda book: book.approve(order_id, check_number, by, state.get(f"note {order_id}")),
+    ask_flow(lambda flow: flow.approve(order_id, check_number, by, state.get(f"note {order_id}")),
              lambda d: f"{order_id} approved. Draft invoice {rupees(d.invoice.total)}, "
                        f"due {d.invoice.due_date:%d %b %Y}.")
 
@@ -98,7 +122,7 @@ def reason_from(key: str) -> str:
 
 
 def reject(order_id: str, check_number: int, by: str, reason: str | None = None) -> None:
-    ask_book(lambda book: book.reject(order_id, by, reason or reason_from(f"reject {order_id}"), check_number),
+    ask_flow(lambda flow: flow.reject(order_id, by, reason or reason_from(f"reject {order_id}"), check_number),
              lambda d: f"{order_id} closed without an order.")
 
 
@@ -126,6 +150,16 @@ def report(order_id: str, by: str) -> None:
              lambda entry: f"The mistake is noted in the history of {order_id}.")
 
 
+def asked(order_id: str, check_number: int, by: str) -> None:
+    ask_flow(lambda flow: flow.ask_customer(order_id, state.get(f"ask {order_id}"), by, check_number),
+             lambda entry: f"{order_id} now waits for the customer. Marlo sends nothing, so send the question yourself.")
+
+
+def replied(order_id: str, by: str) -> None:
+    ask_flow(lambda flow: flow.customer_replied(order_id, state.get(f"reply {order_id}"), by),
+             lambda entry: "The answer is kept with the order. Now put it into the order below.")
+
+
 def save_change(order_id: str, check_number: int, by: str, form: str) -> None:
     why = state.get(f"{form} why")
     if not why:
@@ -141,7 +175,7 @@ def save_change(order_id: str, check_number: int, by: str, form: str) -> None:
         ready = entry.checked.status == "clear"
         return "Saved and checked again. " + (
             f"{order_id} is ready to approve." if ready else "Look at the points below.")
-    ask_book(lambda book: book.correct(order_id, draft, by, reason_from(f"{form} why"), desk.CORRECTIONS[why],
+    ask_flow(lambda flow: flow.correct(order_id, draft, by, reason_from(f"{form} why"), desk.CORRECTIONS[why],
                                        check_number), done)
 
 
@@ -249,9 +283,22 @@ def reason_boxes(key: str, reasons: tuple[str, ...]) -> None:
     st.text_input("Note", key=f"{key} note", placeholder="Needed for “Another reason”")
 
 
+def talk(entry: Entry, by: str | None) -> None:
+    """The question the customer still has to answer, or the answer."""
+    if entry.reply:
+        st.info(f"**The customer answered**\n\n{plain(entry.reply)}")
+    if entry.question:
+        with st.container(border=True):
+            st.markdown(f"**Waiting for the customer.** Asked: {plain(entry.question)}")
+            st.text_area("What did they answer?", key=f"reply {entry.order_id}")
+            st.button("Keep the answer", key=f"reply button {entry.order_id}", on_click=replied, disabled=not by,
+                      args=(entry.order_id, by))
+
+
 def decide(entry: Entry, book: OrderBook, by: str | None) -> None:
     id_, checked = entry.order_id, entry.checked
-    status = desk.standing(entry)
+    status = desk.needs(entry)
+    talk(entry, by)
     if status in ("clear", "stopped"):
         if checked.customer_id is None:
             st.info("This number belongs to no customer yet. If it is one of your customers, choose them under "
@@ -270,13 +317,18 @@ def decide(entry: Entry, book: OrderBook, by: str | None) -> None:
         st.warning("Marlo has not read this message. Type the order in, or let Marlo try again.")
         if st.button("Let Marlo try again", key=f"again {id_}"):
             with st.spinner("Reading the message"):
-                hand_over(lambda: read_again(entry, book, reader.read, model_name()))
+                hand_over(book, lambda flow: flow.read_again(id_))
             st.rerun()
 
     title = {"not an order": "It is an order: type it in", "not read": "Type the order in",
              "unclear": "Fill in what is missing"}.get(status, "Change this order")
     with st.expander(title, expanded=status in ("unclear", "not read")):
         change_form(entry, book, by)
+    if status != "not an order" and not entry.question:
+        with st.expander("Ask the customer"):
+            st.text_area("What do you ask?", key=f"ask {id_}", placeholder="Which dal do you want, toor or chana?")
+            st.button("I asked, wait for the answer", key=f"ask button {id_}", on_click=asked, disabled=not by,
+                      args=(id_, entry.check_number, by))
     if status != "not an order":
         with st.expander("Reject this order"):
             reason_boxes(f"reject {id_}", desk.REJECTIONS)
@@ -353,17 +405,14 @@ def order_list(entries: list[Entry], book: OrderBook) -> None:
         st.caption(f"Showing {MOST_SHOWN} of {len(entries)}.")
 
 
-def model_name() -> str:
-    return os.environ.get("MARLO_MODEL") or reader.DEFAULT_MODEL
-
-
-def hand_over(read) -> None:
+def hand_over(book: OrderBook, read) -> None:
     """Let Marlo read a message and open it, whatever came of it: the message itself is always kept."""
     try:
-        open_order(read().order_id)
+        with a_flow(book) as flow:
+            open_order(read(flow).order_id)
     except NotSetUp as e:
         say("error", f"The message is saved under “{VIEWS['decide']}”, but Marlo cannot read it now. {e}")
-    except (AlreadyDecided, RecordsUnavailable) as e:
+    except (AlreadyDecided, Busy, RecordsUnavailable) as e:
         say("error", str(e))
 
 
@@ -384,7 +433,7 @@ def add_page(book: OrderBook) -> None:
         st.error("Choose a customer from the list, or type a full phone number.")
     else:
         with st.spinner("Reading the message"):
-            hand_over(lambda: take(Message(text.strip(), phone), book, reader.read, model_name()))
+            hand_over(book, lambda flow: flow.take(Message(text.strip(), phone)))
         st.rerun()
 
 
@@ -424,6 +473,7 @@ def page(book: OrderBook) -> None:
 st.set_page_config("Marlo", page_icon=":material/inventory_2:", layout="centered")
 try:
     make_ready(database())
+    catch_up(database())
     with OrderBook(database=database()) as the_book:
         page(the_book)
 except (RecordsUnavailable, BadData, sqlite3.Error) as error:

@@ -2,6 +2,9 @@ __pycache__/
 .pytest_cache/
 .venv/
 *.db
+*.db-wal
+*.db-shm
+*.locks/
 *.draft
 
 # Hidden test messages stay out of this public repo until the final score is published.
