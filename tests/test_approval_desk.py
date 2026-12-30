@@ -318,3 +318,37 @@ def test_every_open_message_can_be_shown(book):
     start()
     for entry in book.entries()[::7]:
         start(order=entry.order_id)
+
+
+def suggested(book, items, products, question=None):
+    from marlo.investigator import make_investigator
+    from marlo.records.server import sqlite_server
+    form = Form(True, tuple(FormItem(*i) for i in items))
+    ask = desk._prepared("habit", None, products, question)
+    helping = make_investigator(ask=ask, server=sqlite_server(database=book.database))
+    return take(Message(str(items), SHARMA), book, lambda m: Reply(form), investigator=helping).order_id
+
+
+def test_a_suggestion_is_used_with_one_press_and_still_has_to_be_approved(book):
+    id_ = suggested(book, [("dal", 5, "kg")], ["dal-toor"])
+    assert "Marlo has a suggestion" in " ".join(c.value for c in start().caption)
+    assert start(None, id_).button(key=f"suggest {id_}").disabled
+    at = start(order=id_)
+    assert any("Toor Dal is in 9 of their last 11 orders" in re.sub(r"\\", "", c.value) for c in at.caption)
+    assert f"approve {id_}" not in keys(at)
+    at = press(at, f"suggest {id_}")
+    assert "ready to approve" in said(at) and f"suggest {id_}" not in keys(at)
+    assert (book.get(id_).status, book.history(id_)[-1].by) == ("waiting", ASHA)
+    press(at, f"approve {id_}")
+    assert book.get(id_).status == "approved"
+
+
+def test_a_drafted_question_is_ready_to_send_and_stays_after_a_part_is_filled_in(book):
+    id_ = suggested(book, [("dal", 5, "kg"), ("chana", 2, "kg")], ["dal-toor"], "Kaunsa chana?")
+    at = start(order=id_)
+    assert at.text_area(key=f"ask {id_}").value == "Kaunsa chana?"
+    at = press(at, f"suggest {id_}")
+    assert book.get(id_).checked.lines[0].product_id == "dal-toor"
+    assert at.text_area(key=f"ask {id_}").value == "Kaunsa chana?"
+    press(at, f"ask button {id_}")
+    assert book.get(id_).question == "Kaunsa chana?"

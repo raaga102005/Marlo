@@ -21,6 +21,7 @@ from marlo import desk, reader
 from marlo.checker import rupees
 from marlo.desk import plain
 from marlo.flow import Busy, OrderFlow
+from marlo.investigator import make_investigator
 from marlo.forms import ASK, DECIDE, NOTE, Draft, DraftLine, Message, NotSetUp
 from marlo.orderbook import AlreadyDecided, CannotApprove, Changed, Decision, Entry, OrderBook, WrongStep
 from marlo.records import NotFound, RecordsUnavailable
@@ -63,7 +64,7 @@ def model_name() -> str:
 
 
 def a_flow(book: OrderBook) -> OrderFlow:
-    return OrderFlow(book, reader.read, model_name())
+    return OrderFlow(book, reader.read, model_name(), make_investigator(database=book.database, shop_id=book.shop_id))
 
 
 # Buttons. Streamlit runs these before it draws the page again.
@@ -179,6 +180,14 @@ def save_change(order_id: str, check_number: int, by: str, form: str) -> None:
                                        check_number), done)
 
 
+def use_suggestion(order_id: str, check_number: int, by: str, draft: Draft, question: str | None) -> None:
+    if question:  # the rest still has to be asked, so keep the question on the screen
+        state[f"ask {order_id}"] = state.get(f"ask {order_id}") or question
+    ask_flow(lambda flow: flow.correct(order_id, draft, by, desk.TOOK_SUGGESTION, False, check_number),
+             lambda entry: "The suggestion is filled in and checked. " + (
+                 f"{order_id} is ready to approve." if entry.checked.status == "clear" else "Look at the points below."))
+
+
 # Parts of the page
 
 def order_table(entry: Entry) -> None:
@@ -283,6 +292,23 @@ def reason_boxes(key: str, reasons: tuple[str, ...]) -> None:
     st.text_input("Note", key=f"{key} note", placeholder="Needed for “Another reason”")
 
 
+def suggestion(entry: Entry, book: OrderBook, by: str | None) -> None:
+    """What the Investigator made of an unclear order, and the records behind it."""
+    found = entry.suggestion
+    if not found or not found.draft:
+        return
+    with st.container(border=True, key=f"suggestion {entry.order_id}"):
+        st.markdown("**Marlo thinks they mean**" if found.complete else "**Marlo found a part of it**")
+        lines = desk.order_words(found.draft, book.shop)
+        if not entry.checked.customer_id and found.draft.customer_id:
+            lines.insert(0, f"For {book.shop.get_customer(found.draft.customer_id).name}")
+        st.markdown("\n".join(f"- {plain(line)}" for line in lines))
+        st.caption(plain("Because: " + " ".join(found.evidence)))
+        st.button("Use this suggestion" if found.complete else "Fill in this part", type="primary",
+                  key=f"suggest {entry.order_id}", on_click=use_suggestion, disabled=not by,
+                  args=(entry.order_id, entry.check_number, by, found.draft, found.question))
+
+
 def talk(entry: Entry, by: str | None) -> None:
     """The question the customer still has to answer, or the answer."""
     if entry.reply:
@@ -299,6 +325,7 @@ def decide(entry: Entry, book: OrderBook, by: str | None) -> None:
     id_, checked = entry.order_id, entry.checked
     status = desk.needs(entry)
     talk(entry, by)
+    suggestion(entry, book, by)
     if status in ("clear", "stopped"):
         if checked.customer_id is None:
             st.info("This number belongs to no customer yet. If it is one of your customers, choose them under "
@@ -325,8 +352,10 @@ def decide(entry: Entry, book: OrderBook, by: str | None) -> None:
     with st.expander(title, expanded=status in ("unclear", "not read")):
         change_form(entry, book, by)
     if status != "not an order" and not entry.question:
-        with st.expander("Ask the customer"):
-            st.text_area("What do you ask?", key=f"ask {id_}", placeholder="Which dal do you want, toor or chana?")
+        drafted = entry.suggestion.question if entry.suggestion else None
+        with st.expander("Ask the customer", expanded=bool(drafted or state.get(f"ask {id_}"))):
+            st.text_area("What do you ask? Marlo wrote this for you" if drafted else "What do you ask?",
+                         key=f"ask {id_}", value=drafted or "", placeholder="Which dal do you want, toor or chana?")
             st.button("I asked, wait for the answer", key=f"ask button {id_}", on_click=asked, disabled=not by,
                       args=(id_, entry.check_number, by))
     if status != "not an order":

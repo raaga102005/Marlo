@@ -15,7 +15,9 @@ import sys
 
 from check_message import show
 from marlo.checker import rupees
+from marlo.desk import order_words
 from marlo.flow import Busy, OrderFlow
+from marlo.investigator import make_investigator
 from marlo.forms import Message, NotSetUp
 from marlo.orderbook import AlreadyDecided, CannotApprove, Changed, Decision, Entry, OrderBook
 from marlo.reader import DEFAULT_MODEL
@@ -26,6 +28,12 @@ def describe(entry: Entry, book: OrderBook) -> str:
     rows = [f"{entry.order_id}  {entry.status}  “{entry.message.text}”"]
     if entry.checked:
         rows += [f"Check {entry.check_number}", show(entry.checked, book.shop)]
+    if entry.suggestion:
+        found = entry.suggestion
+        if found.draft:
+            rows += ["Suggestion: " + "; ".join(order_words(found.draft, book.shop)), *found.evidence]
+        if found.question:
+            rows.append(f"Ask the customer: {found.question}")
     rows.append("History")
     for e in book.history(entry.order_id):
         rows.append(f"  {e.at:%d %b %H:%M}  {e.action} by {e.by}" + (f": {e.reason}" if e.reason else ""))
@@ -57,7 +65,8 @@ def main(arguments: list[str]) -> str:
     o = parser.parse_args(arguments)
     with OrderBook() as book:
         if o.command == "add":
-            with OrderFlow(book, model=os.environ.get("MARLO_MODEL") or DEFAULT_MODEL) as flow:
+            with OrderFlow(book, model=os.environ.get("MARLO_MODEL") or DEFAULT_MODEL,
+                           investigator=make_investigator()) as flow:
                 return describe(flow.take(Message(o.text, o.sender)), book)
         if o.command == "list":
             return "\n".join(

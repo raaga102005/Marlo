@@ -1,0 +1,35 @@
+﻿message_id,topic,sender,customer,text,read,findings,order
+U01,past_order,+91 00000 00001,,bhaiya jo pichli baar mangwaya tha wahi sab bhej do,? | ? | jo pichli baar mangwaya tha,"1 | past_order | LT-1100 | sugar, atta-loose, oil-soya-1l, salt-tata","2 | bori | sugar
+1 | bori | atta-loose
+1 | peti | oil-soya-1l
+1 | bori | salt-tata"
+U02,past_order,+91 00000 00005,,Please repeat my last order,? | ? | my last order,"1 | past_order | LT-1096 | rice-parmal, dal-masoor, haldi","1 | bori | rice-parmal
+20 | kg | dal-masoor
+3 | kg | haldi"
+U03,past_order,+91 00000 00006,,पिछली बार जितनी चीनी ली थी उतनी ही भेजो और 2 बोरी मैदा,"? | ? | चीनी
+2 | बोरी | मैदा",1 | past_order | LT-1086 | sugar,"3 | quintal | sugar
+2 | bori | maida"
+U04,past_order,+91 00000 00002,,15 December wala order phir se bhej do,? | ? | 15 December wala order,"1 | past_order | LT-1087 | sugar, maida, besan, ghee-amul-1l","5 | bori | sugar
+3 | bori | maida
+2 | katta | besan
+1 | peti | ghee-amul-1l"
+U05,past_order,+91 00000 00008,,"pichli baar wala sab, bas mirch mat bhejna",? | ? | pichli baar wala sab,1 | past_order | LT-1102 | besan,2 | katta | besan
+U06,which_product,+91 00000 00001,,10 kg dal aur 1 bori namak,"10 | kg | dal
+1 | bori | namak",1 | habit | | dal-toor,"10 | kg | dal-toor
+1 | bori | salt-tata"
+U07,which_product,+91 00000 00003,,chai patti 8 packet,8 | packet | chai patti,1 | habit | | tea-red-label-500,8 | packet | tea-red-label-500
+U08,which_product,+91 00000 00010,,parle g 1 peti,1 | peti | parle g,1 | habit | | parle-g-10,1 | peti | parle-g-10
+U09,which_product,+91 00000 00009,,पारले जी 80 पैकेट भेज देना,80 | पैकेट | पारले जी,1 | habit | | parle-g-5,80 | packet | parle-g-5
+U10,which_product,+91 00000 00005,,chawal 1 katta,1 | katta | chawal,1 | habit | | rice-basmati,1 | katta | rice-basmati
+U11,which_product,+91 00000 00007,,2 bori bhej do jaldi,2 | bori | ?,1 | habit | | atta-loose,2 | bori | atta-loose
+U12,amount,+91 00000 00003,,maggi 2 bhej do,2 | ? | maggi,1 | habit | | maggi-70,2 | peti | maggi-70
+U13,amount,+91 00000 00010,,"maggi bhijwa do, har baar jitni",? | ? | maggi,1 | habit | | maggi-70,2 | peti | maggi-70
+U14,amount,+91 00000 00008,,besan bhej do jitna har baar jaata hai,? | ? | besan,1 | habit | | besan,? | katta | besan
+U15,who,,sharma ji,"Sharma ji: 3 bori maida, 2 peti dalda","3 | bori | maida
+2 | peti | dalda",customer | sharma-sweets,"3 | bori | maida
+2 | peti | vanaspati-1l"
+U16,ask,,sharma ji,"Sharma ji ka order hai, 2 bori cheeni",2 | bori | cheeni,,2 | bori | sugar
+U17,ask,+91 00000 00007,,cheeni utni hi jitni pichli baar li thi,? | ? | cheeni,,? | ? | sugar
+U18,ask,+91 00000 00005,,chawal bhej dena bhai,? | ? | chawal,,? | ? | ?
+U19,ask,+91 00000 00012,,The usual please,? | ? | the usual,,? | ? | ?
+U20,ask,+91 00000 00006,,pichli baar se double kar ke bhej do,? | ? | pichli baar se double,,? | ? | ?

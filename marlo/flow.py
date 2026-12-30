@@ -24,12 +24,12 @@ from langgraph.runtime import Runtime
 from langgraph.types import Command, interrupt
 
 from marlo.checker import check
-from marlo.forms import Draft, DraftLine, Message, NotSetUp, Reply
+from marlo.forms import Draft, DraftLine, Investigation, Message, NotSetUp, Reply
 from marlo.orderbook import AlreadyDecided, CannotApprove, Changed, Decision, Entry, OrderBook, WrongStep
 from marlo.reader import read
 from marlo.records import NotFound, RecordsUnavailable
 
-PERSON = "person_decides"
+PERSON, INVESTIGATE = "person_decides", "investigate"
 REFUSED = (AlreadyDecided, CannotApprove, Changed, WrongStep, NotFound, RecordsUnavailable, ValueError)
 
 
@@ -50,6 +50,7 @@ class Run:
     book: OrderBook
     reader: Callable[[Message], Reply]
     model: str | None
+    investigator: Callable[[Entry], Investigation] | None = None
     result: Any = None
     error: Exception | None = None
 
@@ -83,8 +84,27 @@ def _check(place: Place, runtime: Runtime[Run]) -> Place:
 
 
 def choose_path(entry: Entry) -> str:
-    """Where a checked order goes. Until blocks 8 and 9 exist, every order goes to a person."""
-    return PERSON if entry.status == "waiting" else END
+    """Where a checked order goes. Until block 9 exists, every order ends up with a person."""
+    if entry.status != "waiting":
+        return END
+    return INVESTIGATE if entry.checked.status == "unclear" else PERSON
+
+
+def _investigate(place: Place, runtime: Runtime[Run]) -> Place:
+    """Look for what an unclear order means. Whatever comes of it, a person decides next."""
+    run, id_ = runtime.context, place["order_id"]
+    entry = run.book.get(id_)
+    if entry.status != "waiting":
+        return {"next": END}
+    tried = any(e.action in ("investigated", "investigation_failed") for e in run.book.history(id_))
+    if run.investigator and not tried and entry.check_number == 1:  # else a person is already on it
+        try:
+            found = run.investigator(entry)
+        except Exception as e:  # a suggestion is a help, so the order never waits for one
+            run.book.record_no_suggestion(id_, str(e) or type(e).__name__, run.model)
+        else:
+            run.book.record_investigation(id_, found, run.model)
+    return {"next": PERSON}
 
 
 def _person_decides(place: Place) -> Command:
@@ -119,10 +139,12 @@ def _graph() -> StateGraph:
     graph = StateGraph(Place, context_schema=Run)
     graph.add_node("read", _read)
     graph.add_node("check", _check)
+    graph.add_node(INVESTIGATE, _investigate)
     graph.add_node(PERSON, _person_decides, destinations=("read", *ACTIONS))
     graph.add_edge(START, "read")
     graph.add_conditional_edges("read", lambda p: p["next"], ["check", PERSON, END])
-    graph.add_conditional_edges("check", lambda p: p["next"], [PERSON, END])
+    graph.add_conditional_edges("check", lambda p: p["next"], [INVESTIGATE, PERSON, END])
+    graph.add_conditional_edges(INVESTIGATE, lambda p: p["next"], [PERSON, END])
     for action in ACTIONS:
         graph.add_node(action, _act)
         graph.add_conditional_edges(action, lambda p: p["next"], [PERSON, END])
@@ -130,8 +152,10 @@ def _graph() -> StateGraph:
 
 
 class OrderFlow:
-    def __init__(self, book: OrderBook, reader: Callable[[Message], Reply] = read, model: str | None = None):
-        self.book, self._reader, self._model = book, reader, model
+    def __init__(self, book: OrderBook, reader: Callable[[Message], Reply] = read, model: str | None = None,
+                 investigator: Callable[[Entry], Investigation] | None = None):
+        """Without an `investigator`, unclear orders go to a person with no suggestion."""
+        self.book, self._reader, self._model, self._investigator = book, reader, model, investigator
         path = book.database.with_name(f"{book.database.stem}-flow.db")
         self._locks = path.with_suffix(".locks")
         try:
@@ -245,7 +269,7 @@ class OrderFlow:
 
     def _go(self, order_id: str, what, quiet: bool = False) -> Any:
         """Run until the order waits or is closed. `quiet` is for finishing an earlier call, whose person has gone."""
-        run = Run(self.book, self._reader, self._model)
+        run = Run(self.book, self._reader, self._model, self._investigator)
         with self._kept(order_id):
             # "sync": a step starts only after the one before it is on disk
             self._graph.invoke(what, self._config(order_id), context=run, durability="sync")
@@ -291,7 +315,7 @@ class OrderFlow:
 
 
 def take(message: Message, book: OrderBook, reader: Callable[[Message], Reply] = read,
-         model: str | None = None) -> Entry:
+         model: str | None = None, investigator: Callable[[Entry], Investigation] | None = None) -> Entry:
     """Send one message through the flow."""
-    with OrderFlow(book, reader, model) as flow:
+    with OrderFlow(book, reader, model, investigator) as flow:
         return flow.take(message)
