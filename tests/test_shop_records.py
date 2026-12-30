@@ -32,6 +32,7 @@ def rows(name):
     ("parle g", {"parle-g-5", "parle-g-10"}),
     ("chana", {"chana-kabuli", "chana-kala", "dal-chana"}),
     ("atta", {"atta-loose", "atta-aashirvaad-5", "atta-aashirvaad-10"}),
+    ("desi ghee", {"ghee-amul-1l", "ghee-gowardhan-1l"}),
     ("ghee", {"ghee-amul-1l", "ghee-gowardhan-1l", "vanaspati-1l"}),
     ("surf", {"surf-excel-1kg", "wheel-1kg"}),
     ("washing machine", set()),

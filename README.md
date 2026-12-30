@@ -8,7 +8,8 @@ Indian wholesalers. It is built in 12 blocks: see [the block plan](docs/build-bl
 | 1. Shop records | Built |
 | 2. Test bench | Built |
 | 3. Reader | Built: 69 of the 70 open messages fully correct |
-| 4 to 12 | Not started |
+| 4. Checker | Built: all 70 open messages matched correctly |
+| 5 to 12 | Not started |
 
 ## Block 1: Shop records
 
@@ -34,6 +35,7 @@ To run the tests: `pip install -r requirements-dev.txt`, then `python -m pytest`
 | Function | Answer |
 | --- | --- |
 | `find_product(text)` | Every product with that name or nickname, in Hindi or English |
+| `product_names()`, `customer_names()` | Every name and nickname, for the Checker's spelling match |
 | `find_unit(text)` | The shop's word for a unit: "sack" is a bori |
 | `find_customer(text)` | Every customer with that name, nickname or phone number |
 | `list_products()`, `get_product(id)` | A product, its units, their sizes and prices |
@@ -61,7 +63,7 @@ command again. If a row is wrong, the build names the file and row and keeps the
 
 ### Left out on purpose
 
-Spelling mistakes ("chinni") belong to the Checker, block 4. Special prices for one
+Spelling mistakes ("chinni") are handled by the Checker, block 4. Special prices for one
 customer and GST are not in the spec, so every customer sees one price and no tax is shown.
 
 ## Block 2: Test bench
@@ -183,3 +185,63 @@ six minutes. A used-up daily limit stops the run at once.
 
 It does not know the shop's products or customers, so spelling mistakes stay as written. Matching
 them is the Checker's job, block 4.
+
+## Block 4: Checker
+
+Plain code, no AI. It turns the Reader's form into a priced order in the shop's terms, and lists
+everything a person should know before approving it.
+
+### Run it
+
+Needs the Gemini key from block 3, because the Reader goes first:
+
+```
+python check_message.py "2 bori cheeni aur 5 kilo besan" --from "+91 00000 00001"
+python -m marlo.bench marlo.checker:read_and_check --pause 5
+```
+
+In code, `check(form, sender, shop)` checks what the Reader made. `check_draft(draft, shop)` checks
+an order a person corrected, or one about to be saved, at today's stock and credit.
+
+### What comes out
+
+| Status | Meaning |
+| --- | --- |
+| Clear | Every part is known, in stock and within the credit limit |
+| Unclear | A product, quantity, unit or customer is missing or could be several things. Someone has to ask |
+| Stopped | Everything is known, but only a person may let it through: over the credit limit, not enough stock, a first order, an unknown phone number, or a message naming a different customer |
+
+"Clear" is not "approved". Until block 9 every order still goes to a person. An unclear order can
+have reasons to stop as well, and all of them are listed.
+
+### How names are matched
+
+- Names are compared by sound, so "chinni", "cheeni" and "चीनी" are the same word. Words such as
+  "wala" are ignored.
+- After that only vowels, and the h in dh or bh, may be wrong: "mggi", "arhr dal", "turmaric".
+  A different consonant is a different word, so "dalia" is never taken for "dalda".
+- Every word must fit the product. "Surf excel 500g" matches nothing, because the shop sells 1 kg.
+- If several products fit, it lists them and picks none. A corrected vowel is shown as a note.
+- "Soyabean oil, 2 tin" is the 15 kg tin, because the shop has a product with that name and pack.
+  Otherwise the unit does not choose the product.
+
+### Rules it keeps
+
+- An order over the credit limit always stops. Using exactly the last rupee is allowed. Orders
+  approved but not delivered count against both credit and stock.
+- Two lines of the same product are added up before checking stock.
+- A missing unit is asked about, unless the product is sold only one way. Grams and pav become kilos.
+- Half a peti is fine if it comes to whole packets. Half a packet is not.
+- The phone number decides who is ordering. A name typed in a message from an unknown number is
+  not trusted.
+- If the records cannot be read, it stops with an error and never assumes stock or credit.
+
+### Results
+
+30 December 2026. Given the Reader's saved answers of 29 December for the 70 open messages, it got
+all 70 fully right, including the "10kg wala" one the Reader was marked down for. The matching was
+built with these messages in view, so the fair score is the one on the 30 hidden messages.
+
+Each letter of each product name was also changed, dropped, doubled or swapped, about 204,000 typos.
+84% matched nothing, so a person would ask. 16% found the right product. 36 found a wrong one, nearly
+all because the typo is itself another word the shop uses ("chini" to "chili").

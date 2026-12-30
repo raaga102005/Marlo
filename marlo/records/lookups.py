@@ -144,6 +144,10 @@ def _match(text: str, names: list[tuple[str, str]]) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+def _pairs(names: dict[str, tuple[str, ...]]) -> list[tuple[str, str]]:
+    return [(id_, name) for id_, known_as in names.items() for name in known_as]
+
+
 class ShopRecords:
     def __init__(self, shop_id: str = "kirana", database: Path = DATABASE):
         self.shop_id = shop_id
@@ -174,6 +178,12 @@ class ShopRecords:
         except sqlite3.Error as e:
             raise RecordsUnavailable(str(e)) from e
 
+    def _names(self, sql: str) -> dict[str, tuple[str, ...]]:
+        names: dict[str, tuple[str, ...]] = {}
+        for id_, name in self._rows(sql):
+            names[id_] = (*names.get(id_, ()), name)
+        return names
+
     # Products
 
     def list_products(self) -> list[Product]:
@@ -191,16 +201,19 @@ class ShopRecords:
             "WHERE shop_id = :shop AND product_id = :id ORDER BY size_milli", id=product_id)
         return Product(*rows[0], units=tuple(Unit(u, _quantity(s), _rupees(p)) for u, s, p in units))
 
+    def product_names(self) -> dict[str, tuple[str, ...]]:
+        """Every name and nickname of each product, for the Checker's spelling match."""
+        return self._names(
+            "SELECT product_id, name FROM products WHERE shop_id = :shop "
+            "UNION ALL SELECT product_id, name_hi FROM products WHERE shop_id = :shop "
+            "UNION ALL SELECT product_id, nickname FROM product_nicknames WHERE shop_id = :shop")
+
     def find_product(self, text: str) -> list[Product]:
         """Products known by this name: none, one, or several when the name is ambiguous.
 
         Knows names and nicknames only. It does not guess at spelling mistakes.
         """
-        names = self._rows(
-            "SELECT product_id, name FROM products WHERE shop_id = :shop "
-            "UNION ALL SELECT product_id, name_hi FROM products WHERE shop_id = :shop "
-            "UNION ALL SELECT product_id, nickname FROM product_nicknames WHERE shop_id = :shop")
-        return [self.get_product(id_) for id_ in _match(text, names)]
+        return [self.get_product(id_) for id_ in _match(text, _pairs(self.product_names()))]
 
     def find_unit(self, text: str) -> str | None:
         """The shop's word for a unit: 'boriyan' and 'sack' are both 'bori'."""
@@ -257,16 +270,19 @@ class ShopRecords:
         *who, limit, days = rows[0]
         return Customer(*who, credit_limit=_rupees(limit), credit_days=days)
 
+    def customer_names(self) -> dict[str, tuple[str, ...]]:
+        """Every name and nickname of each customer, and the person behind it."""
+        return self._names(
+            "SELECT customer_id, name FROM customers WHERE shop_id = :shop "
+            "UNION ALL SELECT customer_id, contact FROM customers WHERE shop_id = :shop "
+            "UNION ALL SELECT customer_id, nickname FROM customer_nicknames WHERE shop_id = :shop")
+
     def find_customer(self, text: str) -> list[Customer]:
         """Customers with this phone number, name or nickname; several when it is ambiguous."""
         if re.fullmatch(r"[\d\s+()-]{10,}", text.strip()):
             last_ten = re.sub(r"\D", "", text)[-10:]
             return [c for c in self.list_customers() if re.sub(r"\D", "", c.phone)[-10:] == last_ten]
-        names = self._rows(
-            "SELECT customer_id, name FROM customers WHERE shop_id = :shop "
-            "UNION ALL SELECT customer_id, contact FROM customers WHERE shop_id = :shop "
-            "UNION ALL SELECT customer_id, nickname FROM customer_nicknames WHERE shop_id = :shop")
-        return [self.get_customer(id_) for id_ in _match(text, names)]
+        return [self.get_customer(id_) for id_ in _match(text, _pairs(self.customer_names()))]
 
     # Past orders and accounts
 
