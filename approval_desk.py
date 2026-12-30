@@ -10,24 +10,24 @@ nobody can approve something they have not seen.
 
 import os
 import sqlite3
-from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
 from threading import Lock
 
 import streamlit as st
 
-from marlo import desk, practice, reader
+from marlo import desk, practice, reader, settings, whatsapp
 from marlo.bench.cases import BadCases
 from marlo.bench.scoring import CAUGHT, CORRECT, MISSED
 from marlo.checker import rupees
 from marlo.desk import plain
 from marlo.flow import Busy, OrderFlow
 from marlo.investigator import make_investigator
-from marlo.forms import ASK, DECIDE, NOTE, Draft, DraftLine, Message, NotSetUp
+from marlo.forms import ASK, DECIDE, NOTE, PHOTO, Draft, DraftLine, Media, Message, NotSetUp
+from marlo.media import ENDINGS, LARGEST, keep, type_of
 from marlo.orderbook import AlreadyDecided, CannotApprove, Changed, Decision, Entry, OrderBook, WrongStep
 from marlo.records import NotFound, RecordsUnavailable
-from marlo.records.build import BadData, build
+from marlo.records.build import BadData, ensure
 from marlo.records.lookups import DATABASE
 from marlo.trust import ASK_WHEN_RISKY, HIGHEST, LEVELS, Settings
 
@@ -49,11 +49,7 @@ def one_at_a_time() -> Lock:
 def make_ready(path: Path) -> None:
     """Build the shop on first use, and bring an older one up to date."""
     with one_at_a_time():
-        if path.exists():
-            with closing(sqlite3.connect(path)) as db:
-                if db.execute("PRAGMA user_version").fetchone()[0] >= 3:
-                    return
-        build(database=path)
+        ensure(path)
 
 
 @st.cache_resource(show_spinner="Finishing what Marlo was doing when it stopped")
@@ -96,8 +92,8 @@ def release(book: OrderBook) -> bool:
 def watch_the_clock() -> None:
     """Looks once a minute while the page is open. The rest of the page is redrawn only if something was saved."""
     with OrderBook(database=database()) as book:
-        if release(book):
-            st.rerun()
+        if release(book) or not state.get("order") and state.get("orders_seen") != book.count():
+            st.rerun()  # the second: a message came in by WhatsApp while the list was on the screen
 
 
 def open_order(order_id: str | None) -> None:
@@ -115,7 +111,8 @@ def ask_book(do, done) -> None:
             answer = do(book)
     except Changed as e:
         say("warning", f"{e} Look at it again before you decide.")
-    except (AlreadyDecided, Busy, CannotApprove, WrongStep, NotFound, RecordsUnavailable, ValueError) as e:
+    except (AlreadyDecided, Busy, CannotApprove, WrongStep, NotFound, RecordsUnavailable, ValueError,
+            whatsapp.WhatsAppFailed) as e:
         say("error", str(e))
     else:
         if isinstance(answer, Decision) and answer.already_done:
@@ -125,6 +122,34 @@ def ask_book(do, done) -> None:
             say("success", done(answer))
         if isinstance(answer, Decision):
             open_order(None)
+
+
+def send_question(order_id: str, check_number: int, by: str) -> None:
+    """The person pressed "Send it on WhatsApp"."""
+    question = state.get(f"ask {order_id}")
+
+    def send(book: OrderBook) -> Entry:
+        entry = book.get(order_id)
+        if entry.status != "waiting" or entry.check_number != check_number or entry.question:
+            raise Changed(f"Someone has changed {order_id} since you opened it. Nothing was sent.", entry)
+        with whatsapp.Inbox(book.database) as inbox:
+            sent_as = whatsapp.send_question(whatsapp.from_settings(), inbox, entry.message.sender, question)
+        with a_flow(book) as flow:
+            return flow.ask_customer(order_id, question, by, check_number, sent_as)
+    ask_book(send, lambda entry: f"Sent on WhatsApp. {order_id} now waits for the customer.")
+
+
+def new_order_from_reply(order_id: str) -> None:
+    """The customer's message was no answer but an order of its own."""
+    with OrderBook(database=database()) as book:
+        entry = book.get(order_id)
+        hand_over(book, lambda flow: flow.take(Message(
+            "" if entry.reply_media else entry.reply or "", entry.message.sender, entry.reply_media),
+            f"reply to {order_id}, {entry.check_number}, {entry.reply}"))
+
+
+def tally_again(order_id: str, by: str) -> None:
+    ask_book(lambda book: book.tally_again(order_id, by), lambda _: "Marlo tries Tally again within a minute.")
 
 
 def ask_flow(do, done) -> None:
@@ -388,10 +413,29 @@ def path(entry: Entry, book: OrderBook, by: str | None) -> None:
                          f"mistake, from {record.orders} checked orders"))
 
 
-def talk(entry: Entry, by: str | None) -> None:
+def player(media: Media | None, folder: Path) -> None:
+    """Hear or see what the customer sent."""
+    if not media:
+        return
+    file = folder / media.file if media.file else None
+    if file is None or not file.exists():
+        st.caption("Marlo has no copy of this file. Look at it where the customer sent it.")
+    elif media.kind == PHOTO:
+        st.image(str(file))
+    else:
+        st.audio(str(file), format=media.mime)
+
+
+def talk(entry: Entry, by: str | None, folder: Path) -> None:
     """The question the customer still has to answer, or the answer."""
+    if entry.not_sent:
+        st.warning(plain(f"Your question did not reach the customer. {entry.not_sent}"))
     if entry.reply:
         st.info(f"**The customer answered**\n\n{plain(entry.reply)}")
+        player(entry.reply_media, folder)
+        if entry.message.sender:
+            st.button("This is a new order, not an answer", key=f"reply is new {entry.order_id}", disabled=not by,
+                      on_click=new_order_from_reply, args=(entry.order_id,))
     if entry.question:
         with st.container(border=True):
             st.markdown(f"**Waiting for the customer.** Asked: {plain(entry.question)}")
@@ -404,7 +448,7 @@ def decide(entry: Entry, book: OrderBook, by: str | None) -> None:
     id_, checked = entry.order_id, entry.checked
     status = desk.needs(entry)
     path(entry, book, by)
-    talk(entry, by)
+    talk(entry, by, book.media)
     suggestion(entry, book, by)
     if status in ("clear", "stopped"):
         if checked.customer_id is None:
@@ -436,8 +480,12 @@ def decide(entry: Entry, book: OrderBook, by: str | None) -> None:
         with st.expander("Ask the customer", expanded=bool(drafted or state.get(f"ask {id_}"))):
             st.text_area("What do you ask? Marlo wrote this for you" if drafted else "What do you ask?",
                          key=f"ask {id_}", value=drafted or "", placeholder="Which dal do you want, toor or chana?")
-            st.button("I asked, wait for the answer", key=f"ask button {id_}", on_click=asked, disabled=not by,
-                      args=(id_, entry.check_number, by))
+            with st.container(horizontal=True):
+                if (entry.source or "").startswith(whatsapp.SOURCE) and not settings.missing(settings.WHATSAPP):
+                    st.button("Send it on WhatsApp", type="primary", key=f"send {id_}", on_click=send_question,
+                              disabled=not by, args=(id_, entry.check_number, by))
+                st.button("I asked, wait for the answer", key=f"ask button {id_}", on_click=asked, disabled=not by,
+                          args=(id_, entry.check_number, by))
     if status != "not an order":
         with st.expander("Reject this order"):
             reason_boxes(f"reject {id_}", desk.REJECTIONS)
@@ -473,7 +521,13 @@ def order_page(entry: Entry, book: OrderBook, by: str | None) -> None:
         st.subheader(plain(desk.customer_name(entry, book.shop)), anchor=False, width="content")
         st.badge(label, color=color)
     with st.container(border=True):
-        st.text(entry.message.text)
+        st.text(desk.words(entry))
+        if entry.message.media:
+            player(entry.message.media, book.media)
+            if entry.heard:
+                look = "Compare it with the photo" if entry.message.media.kind == PHOTO else "Listen to it"
+                st.caption(f"The AI wrote this down from the {entry.message.media.kind}."
+                           + (f" {look} before you approve." if entry.status == "waiting" else ""))
         st.caption(plain(f"{entry.order_id} · {entry.received_at:%d %b, %H:%M} · "
                          f"{entry.message.sender or 'typed in by a clerk'}"))
     if entry.checked and entry.checked.is_order:
@@ -487,6 +541,15 @@ def order_page(entry: Entry, book: OrderBook, by: str | None) -> None:
                 "asks about every order of this customer again.")
     if entry.status not in ("waiting", "rejected"):
         st.markdown(plain(desk.invoice_line(entry, book)))
+        tally = book.tally(entry.order_id)
+        if entry.status == "cancelled":
+            if tally and tally.action == "tally_sent":
+                st.warning("Its draft invoice is still in Tally. Delete it there.")
+        elif tally or not settings.missing(settings.TALLY):
+            st.caption(plain(desk.tally_line(tally)))
+            if tally and tally.action == "tally_refused":
+                st.button("Try Tally again", key=f"tally {entry.order_id}", disabled=not by, on_click=tally_again,
+                          args=(entry.order_id, by))
     if not by:
         st.info("Choose your name at the top to decide.")
     if entry.status == "waiting":
@@ -510,7 +573,8 @@ def order_list(entries: list[Entry], book: OrderBook) -> None:
                 if total:
                     st.markdown(f"**{plain(rupees(total))}**", width="content")
                 st.button("Open", key=f"open {entry.order_id}", on_click=open_order, args=(entry.order_id,))
-            st.markdown(plain(desk.one_line(entry.message.text)))
+            kind = f"[{entry.message.media.kind}] " if entry.message.media and entry.message.text else ""
+            st.markdown(plain(kind + desk.one_line(desk.words(entry))))
             note = desk.headline(entry)
             st.caption(plain(f"{entry.order_id} · {entry.received_at:%d %b, %H:%M}" + (f" · {note}" if note else "")))
     if len(entries) > MOST_SHOWN:
@@ -535,17 +599,25 @@ def add_page(book: OrderBook) -> None:
         sender = st.selectbox("Who sent it?", list(senders), index=None, accept_new_options=True, key="sender",
                               placeholder="Choose a customer or type a phone number",
                               help="Leave it empty if you wrote the message down yourself and it says whose order it is.")
+        file = st.file_uploader("Or a voice note or photo", type=ENDINGS)
+        spoken = st.audio_input("Or say it")
         sent = st.form_submit_button("Read this message", type="primary")
     if not sent:
         return
     phone = senders.get(sender, sender)
-    if not text.strip():
-        st.error("Paste or type the message first.")
+    file = file or spoken
+    if not text.strip() and not file:
+        st.error("Paste or type the message first, or add a voice note or photo.")
+    elif file and not phone:
+        st.error("Choose who sent the voice note or photo.")
+    elif file and file.size > LARGEST:
+        st.error(f"This file is too large. Marlo takes up to {LARGEST // 1_000_000} MB.")
     elif phone and not desk.is_phone(phone):
         st.error("Choose a customer from the list, or type a full phone number.")
     else:
         with st.spinner("Reading the message"):
-            hand_over(book, lambda flow: flow.take(Message(text.strip(), phone)))
+            media = keep(book.media, file.getvalue(), type_of(file.name, file.type)) if file else None
+            hand_over(book, lambda flow: flow.take(Message(text.strip(), phone, media)))
         st.rerun()
 
 
@@ -650,6 +722,11 @@ def page(book: OrderBook) -> None:
 
     release(book)
     everything = book.entries()
+    state.orders_seen = len(everything)
+    with whatsapp.Inbox(book.database) as inbox:
+        if stuck := inbox.stuck():
+            st.warning(f"{stuck} WhatsApp message{'s have' if stuck > 1 else ' has'} arrived but could not be handled "
+                       "yet. The window with “python connect.py run” says why.")
     groups = {"decide": desk.queue([e for e in everything if e.status == "waiting"],
                                         book.trust.records()),
               "deliver": [e for e in everything if e.status == "approved"],
@@ -678,6 +755,7 @@ def page(book: OrderBook) -> None:
             st.rerun()
 
 
+settings.load()
 st.set_page_config("Marlo", page_icon=":material/inventory_2:", layout="centered")
 try:
     make_ready(database())

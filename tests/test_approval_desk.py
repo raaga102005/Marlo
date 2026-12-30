@@ -8,14 +8,16 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from marlo import desk, reader
+from marlo import desk, reader, settings, whatsapp
 from marlo.bench.cases import load_open
 from marlo.forms import Draft, DraftLine, Form, FormItem, Message, NotSetUp, Reply
 from marlo.orderbook import INDIA, OrderBook
 from marlo.practice import practise
 from marlo.reader import ReaderFailed
 from marlo.records.build import build
-from marlo.flow import take
+from marlo.flow import OrderFlow, take
+from marlo.listener import Heard
+from marlo.media import keep
 
 APP = str(Path(__file__).parents[1] / "approval_desk.py")
 SHARMA, STRANGER = "+91 00000 00001", "+91 00000 00099"
@@ -361,6 +363,7 @@ def test_a_drafted_question_is_ready_to_send_and_stays_after_a_part_is_filled_in
 @pytest.fixture
 def trusted(book):
     """Sharma Kirana Store has 20 clean orders, and a practice report is there to read."""
+    book._pick = lambda one_in: False  # the random check would stop one in ten of these runs
     for n in range(20):
         id_ = new(book, ("cheeni", 1, "kg"), text=f"number {n}")
         book.approve(id_, 1, RAVI)
@@ -382,7 +385,7 @@ def test_the_owner_moves_a_customer_up_and_anyone_can_switch_it_off(trusted):
 
     trusted.reject(id_, RAVI, "test")
     second = new(trusted, ("cheeni", 5, "kg"), text="another")
-    assert trusted.get(second).held_until or trusted.history(second)[-1].action == "sent_to_person"  # one in ten
+    assert trusted.get(second).held_until
     at = press(start(RAVI, view="trust"), "stop all")
     assert "Every order goes to a person now" in said(at) and trusted.get(second).held_until is None
     assert "Only the owner" in said(press(at, "allow"))
@@ -420,3 +423,79 @@ def test_calling_a_clear_order_no_order_counts_as_marlos_mistake(book):
         at.selectbox(key=f"reject {id_}").set_value(desk.NOT_AN_ORDER)
         press(ok(at.run()), f"reject button {id_}")
         assert book.get(id_).status == "rejected" and book.trust.record("sharma-kirana").mistakes == mistakes
+
+
+# Voice notes, WhatsApp and Tally (block 10)
+
+def spoken(book, text="cheeni do bori", items=(("cheeni", 2, "bori"),), source=None):
+    media = keep(book.media, b"OggS", "audio/ogg")
+    form = Form(True, tuple(FormItem(*i) for i in items))
+    with OrderFlow(book, lambda m: Reply(form), listener=lambda *_: Heard(text)) as flow:
+        return flow.take(Message("", SHARMA, media), source).order_id
+
+
+def test_a_voice_note_can_be_heard_beside_what_the_ai_wrote_down(book):
+    id_ = spoken(book)
+    at = start()
+    assert any("[voice note] cheeni do bori" in re.sub(r"\\(.)", r"\1", m.value) for m in at.markdown)
+    at = press(at, f"open {id_}")
+    assert "cheeni do bori" in [t.value for t in at.text] and at.get("audio")
+    assert any("Listen to it before you approve" in c.value for c in at.caption)
+
+
+def test_a_question_goes_out_on_whatsapp_only_when_someone_presses(book, monkeypatch):
+    id_, sent = spoken(book, "dal paanch kilo", (("dal", 5, "kg"),), "whatsapp:w1"), []
+    assert f"send {id_}" not in keys(start(order=id_))  # not set up
+    for name in settings.WHATSAPP:
+        monkeypatch.setenv(name, "x")
+    monkeypatch.setattr(whatsapp, "send_question", lambda service, inbox, to, text: sent.append((to, text)) or "wamid.1")
+    at = start(order=id_)
+    at.text_area(key=f"ask {id_}").input("Toor ya chana?").run()
+    assert sent == []
+    at = press(at, f"send {id_}")
+    assert sent == [(SHARMA, "Toor ya chana?")] and "Sent on WhatsApp" in said(at)
+    assert book.get(id_).question == "Toor ya chana?" and book.asked_as("wamid.1") == id_
+    book.question_failed(id_, "Too late")
+    assert "did not reach the customer. Too late" in said(start(order=id_))
+
+
+def test_a_question_that_whatsapp_refuses_is_not_noted_as_asked(book, monkeypatch):
+    id_ = spoken(book, "dal", (("dal", 5, "kg"),), "whatsapp:w1")
+    for name in settings.WHATSAPP:
+        monkeypatch.setenv(name, "x")
+    at = start(order=id_)
+    at.text_area(key=f"ask {id_}").input("Which?").run()
+    assert "24 hours" in said(press(at, f"send {id_}"))  # nothing from this customer is in the inbox
+    assert book.get(id_).question is None
+
+
+def test_an_answer_that_is_a_new_order_becomes_one(book, monkeypatch):
+    id_ = new(book, ("dal", 5, "kg"))
+    with OrderFlow(book) as flow:
+        flow.ask_customer(id_, "Which dal?", ASHA)
+        flow.customer_replied(id_, "2 bori cheeni", "WhatsApp", "whatsapp:w2")
+    monkeypatch.setattr(reader, "read", lambda m: Reply(Form(True, (FormItem("cheeni", 2, "bori"),))))
+    at = press(start(order=id_), f"reply is new {id_}")
+    assert at.session_state["order"] == "ORD-2" and book.get("ORD-2").checked.status == "clear"
+    press(start(order=id_), f"reply is new {id_}")
+    assert book.count() == 2
+
+
+def test_where_an_invoice_stands_with_tally(book, monkeypatch):
+    id_ = new(book, ("cheeni", 2, "bori"))
+    book.approve(id_, 1, ASHA)
+    assert not any("Tally" in c.value for c in start(order=id_, view="deliver").caption)
+    monkeypatch.setenv("MARLO_TALLY_COMPANY", "Test")
+    assert any("Not in Tally yet" in c.value for c in start(order=id_, view="deliver").caption)
+    book.tally_refused(id_, "No such ledger")
+    at = press(start(order=id_, view="deliver"), f"tally {id_}")
+    assert "tries Tally again" in said(at) and [e.order_id for e in book.for_tally()] == [id_]
+    book.tally_sent(id_, "Draft in Test")
+    book.cancel(id_, ASHA, "no")
+    assert "still in Tally" in said(start(order=id_, view="closed"))
+
+
+def test_the_desk_says_when_whatsapp_messages_are_stuck(book):
+    with whatsapp.Inbox(book.database, now=lambda: datetime.now(INDIA) - timedelta(minutes=9)) as inbox:
+        inbox._keep("whatsapp:w1", {"type": "text"}, SHARMA)
+    assert "1 WhatsApp message has arrived" in said(start())

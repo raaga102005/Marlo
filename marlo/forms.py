@@ -23,10 +23,22 @@ def _quantity(value) -> Decimal | None:
     return number
 
 
+VOICE, PHOTO, OTHER = "voice note", "photo", "file"
+
+
+@dataclass(frozen=True)
+class Media:
+    """A voice note, a photo, or something Marlo cannot open, such as a video."""
+    kind: str                # VOICE, PHOTO or OTHER
+    file: str | None = None  # its name in the shop's media folder; None when Marlo has no copy
+    mime: str | None = None
+
+
 @dataclass(frozen=True)
 class Message:
-    text: str
+    text: str                   # for a voice note or photo: its caption, and then what the AI wrote down
     sender: str | None = None  # phone number; None when a clerk typed or pasted the message
+    media: Media | None = None
 
 
 @dataclass(frozen=True)

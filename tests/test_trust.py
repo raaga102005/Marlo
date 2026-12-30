@@ -407,7 +407,9 @@ def test_an_order_book_from_before_trust_is_upgraded(shop, folder):
     shop.flow.close()
     shop.book.close()
     with closing(sqlite3.connect(shop.database)) as db:
-        db.executescript("DROP TABLE trust_events; DROP TABLE practice_reports; PRAGMA user_version = 2;")
+        db.executescript("DROP TABLE trust_events; DROP TABLE practice_reports; DROP TABLE inbox; DROP INDEX requests_source; "
+                         "ALTER TABLE requests DROP COLUMN media; ALTER TABLE requests DROP COLUMN heard; "
+                         "ALTER TABLE requests DROP COLUMN source; PRAGMA user_version = 2;")
     build(folder, shop.database)
     with OrderBook(database=shop.database) as book:
         assert len(book.entries()) == entries and book.trust.state().accepted is None

@@ -23,7 +23,8 @@ from pathlib import Path
 
 from marlo.checker import check_draft, rupees
 from marlo.forms import (ASK, DECIDE, NOTE, CheckedLine, CheckedOrder, Draft, DraftLine, Form, FormItem, Investigation,
-                         Message, Problem, Suggestion)
+                         Media, Message, Problem, Suggestion)
+from marlo.media import UNHEARD, folder_for
 from marlo.people import INDIA, MARLO
 from marlo.people import person as _person, reason as _reason
 from marlo.records import NotFound, RecordsUnavailable, ShopRecords
@@ -77,6 +78,10 @@ class Entry:
     suggestion: Suggestion | None = None  # what the Investigator made of this very check
     held_until: datetime | None = None    # when Marlo saves it without a person, unless one steps in
     unchecked: bool = False               # Marlo saved it, and no person looked at it first
+    heard: str | None = None              # what the AI wrote down from the voice note or photo
+    source: str | None = None             # where it came from, such as "whatsapp:wamid.1"
+    reply_media: Media | None = None      # the customer's answer, if that was a voice note or photo
+    not_sent: str | None = None           # why the question to the customer did not arrive
 
 
 @dataclass(frozen=True)
@@ -84,7 +89,7 @@ class Event:
     at: datetime
     action: str  # received, read, read_failed, checked, investigated, investigation_failed, held, sent_to_person,
                  # hold_ended, asked, replied, corrected, changed, approved, rejected, delivered, delivery_undone,
-                 # cancelled or mistake_reported
+                 # cancelled, mistake_reported, heard, ask_failed, tally_sent, tally_refused or tally_again
     by: str
     reason: str | None
     model: str | None
@@ -146,11 +151,20 @@ def _load_suggestion(text: str | None, check_number: int) -> Suggestion | None:
                       tuple(found["evidence"]), found["question"], tuple(found["lookups"]))
 
 
+def _load_media(value: str | dict | None) -> Media | None:
+    value = json.loads(value) if isinstance(value, str) else value
+    return Media(**value) if value else None
+
+
 def _scaled(value: Decimal, scale: int) -> int:
     whole = value * scale
     if whole != whole.to_integral_value():
         raise ValueError(f"{value} is too exact to save")
     return int(whole)
+
+
+def _with_caption(caption: str, heard: str | None) -> str:
+    return "\n".join(part for part in (caption, heard) if part)
 
 
 def _with_warnings(entry: Entry, order: CheckedOrder) -> CheckedOrder:
@@ -192,6 +206,7 @@ class OrderBook:
         self.trust = Trust(self)
         self._pick = pick
         self.database = Path(database)
+        self.media = folder_for(self.database)
         self._now = now
         self.shop = ShopRecords(shop_id, database)  # its own read-only connection
         try:
@@ -202,7 +217,7 @@ class OrderBook:
             raise RecordsUnavailable(str(e)) from e
         try:
             self._db.execute("PRAGMA foreign_keys = ON")
-            if self._rows("PRAGMA user_version") != [(3,)]:
+            if self._rows("PRAGMA user_version") != [(4,)]:
                 raise RecordsUnavailable("This database is from an older Marlo. Your orders are safe. Run: python -m marlo.records.build")
         except Exception:
             self.close()
@@ -272,19 +287,48 @@ class OrderBook:
 
     # Steps before a decision
 
-    def receive(self, message: Message) -> Entry:
-        """Give a message its order number. The same words from the same sender within a day are marked."""
+    def _same_words(self, message: Message, at: datetime, order_id: str | None = None) -> str | None:
+        """The last order with these words from this sender within a day, before `order_id`."""
+        return next((id_ for id_, text, when in self._rows(
+            "SELECT order_id, message || ' ' || coalesce(heard, ''), received_at FROM requests WHERE shop_id = :shop "
+            "AND sender IS :sender AND (:id IS NULL OR rowid < (SELECT rowid FROM requests WHERE shop_id = :shop "
+            "AND order_id = :id)) ORDER BY rowid DESC", sender=message.sender, id=order_id)
+            if at - datetime.fromisoformat(when) <= SAME_MESSAGE and _words(text) == _words(message.text)), None)
+
+    def from_source(self, source: str) -> str | None:
+        """The order that this message became, or that it answered a question about."""
+        rows = self._rows("SELECT order_id FROM requests WHERE shop_id = :shop AND source = :source UNION ALL "
+                          "SELECT order_id FROM events WHERE shop_id = :shop AND action = 'replied' "
+                          "AND json_extract(detail, '$.source') = :source", source=source)
+        return rows[0][0] if rows else None
+
+    def receive(self, message: Message, source: str | None = None) -> Entry:
+        """Give a message its order number. The same words from the same sender within a day are marked.
+
+        `source` names the message where it came from. One that came before gets no second number.
+        """
         with self._saving():
+            known = source and self.from_source(source)
+            if known:
+                return self.get(known)
             at = self.time()
-            earlier = [id_ for id_, text, when in self._rows(
-                "SELECT order_id, message, received_at FROM requests WHERE shop_id = :shop "
-                "AND sender IS :sender ORDER BY rowid DESC", sender=message.sender)
-                if at - datetime.fromisoformat(when) <= SAME_MESSAGE and _words(text) == _words(message.text)]
+            twin = None if message.media else self._same_words(message, at)  # a voice note: once it is written down
             [(count,)] = self._rows("SELECT count(*) FROM requests WHERE shop_id = :shop")
             order_id = f"ORD-{count + 1}"  # requests are never deleted
             self._add("requests", order_id=order_id, received_at=at.isoformat(), sender=message.sender,
-                      message=message.text, status="waiting", duplicate_of=earlier[0] if earlier else None)
+                      message=message.text, status="waiting", duplicate_of=twin, source=source,
+                      media=_dump(asdict(message.media)) if message.media else None)
             self._event(order_id, "received")
+        return self.get(order_id)
+
+    def record_heard(self, order_id: str, text: str, model: str | None = None, cost_usd: Decimal | None = None) -> Entry:
+        """Keep what the AI wrote down from a voice note or photo. From here on it is read like any message."""
+        with self._saving():
+            entry = self._waiting(order_id)
+            words = replace(entry.message, text=_with_caption(entry.message.text, text))
+            self._rows("UPDATE requests SET heard = :heard, duplicate_of = :twin WHERE shop_id = :shop AND order_id = :id",
+                       heard=text, twin=self._same_words(words, entry.received_at, order_id), id=order_id)
+            self._event(order_id, "heard", detail={"text": text}, model=model, cost_usd=cost_usd)
         return self.get(order_id)
 
     def record_reading(self, order_id: str, form: Form, model: str | None = None,
@@ -308,6 +352,10 @@ class OrderBook:
         """Keep what the Checker found. From here a person can approve, correct or reject."""
         with self._saving():
             entry = self._waiting(order_id)
+            if checked.is_order and UNHEARD in (entry.heard or ""):  # it may hide a whole line
+                checked = replace(checked, problems=(*checked.problems, Problem(
+                    ASK, "not_heard", f"Marlo could not make out a part of the {entry.message.media.kind}. Check it "
+                    "yourself, then fill in or save the order.")))
             self._save_check(entry, _with_warnings(replace(entry, checked=None), checked), "checked")
         return self.get(order_id)
 
@@ -382,8 +430,12 @@ class OrderBook:
         if check_number not in (None, entry.check_number):
             raise Changed(f"Someone has changed {entry.order_id} since you opened it. Nothing was saved.", entry)
 
-    def ask_customer(self, order_id: str, question: str, by: str, check_number: int | None = None) -> Entry:
-        """Note what a person asked the customer. Marlo sends nothing. The order can still be decided meanwhile."""
+    def ask_customer(self, order_id: str, question: str, by: str, check_number: int | None = None,
+                     sent_as: str | None = None) -> Entry:
+        """Note what a person asked the customer. The order can still be decided meanwhile.
+
+        Nothing is sent from here. `sent_as` is the message's number if it went out by WhatsApp before.
+        """
         by = _person(by)
         if not (question or "").strip():
             raise ValueError("Write down what you asked")
@@ -391,10 +443,23 @@ class OrderBook:
             entry = self._waiting(order_id)
             self._as_seen(entry, check_number)
             if entry.question != question.strip():  # the same one again is a repeated request
-                self._event(order_id, "asked", by, question.strip())
+                self._event(order_id, "asked", by, question.strip(), {"sent_as": sent_as} if sent_as else None)
         return self.get(order_id)
 
-    def customer_replied(self, order_id: str, reply: str, by: str) -> Entry:
+    def asked_as(self, sent_as: str) -> str | None:
+        """The waiting order whose open question went out as this message."""
+        return next((e.order_id for e in self.entries("waiting") if e.question and any(
+            h.action == "asked" and (h.detail or {}).get("sent_as") == sent_as for h in self.history(e.order_id))), None)
+
+    def question_failed(self, order_id: str, why: str) -> Entry:
+        """WhatsApp could not deliver the question, so nobody is waiting for an answer."""
+        with self._saving():
+            if self._waiting(order_id).question:
+                self._event(order_id, "ask_failed", reason=why)
+        return self.get(order_id)
+
+    def customer_replied(self, order_id: str, reply: str, by: str, source: str | None = None,
+                         media: dict | None = None) -> Entry:
         """Keep the customer's answer with the order. A person still puts it into the order with correct()."""
         by = _person(by)
         if not (reply or "").strip():
@@ -403,7 +468,7 @@ class OrderBook:
             entry = self._waiting(order_id)
             if entry.question is None:
                 raise WrongStep(f"No question to the customer is open for {order_id}. Nothing was saved.", entry)
-            self._event(order_id, "replied", by, reply.strip())
+            self._event(order_id, "replied", by, reply.strip(), {"source": source, "media": media} if source else None)
         return self.get(order_id)
 
     # Decisions
@@ -562,15 +627,48 @@ class OrderBook:
                 self.trust._mistake(order_id)
         return self.get(order_id)
 
+    # Draft invoices in Tally (block 10)
+
+    def tally(self, order_id: str) -> Event | None:
+        """The last thing that happened between this order's invoice and Tally."""
+        return next((e for e in reversed(self.history(order_id)) if e.action.startswith("tally_")), None)
+
+    def for_tally(self) -> list[Entry]:
+        """Approved orders whose invoice still has to go to Tally. One that Tally refused waits for a person."""
+        return [self.get(id_) for (id_,) in self._rows(
+            "SELECT order_id FROM invoices i WHERE shop_id = :shop AND status = 'draft' AND coalesce((SELECT action "
+            "FROM events e WHERE e.shop_id = :shop AND e.order_id = i.order_id AND action LIKE 'tally_%' "
+            "ORDER BY event_id DESC LIMIT 1), 'tally_again') = 'tally_again' ORDER BY rowid")]
+
+    def tally_sent(self, order_id: str, note: str) -> None:
+        with self._saving():
+            self._event(order_id, "tally_sent", reason=note)
+
+    def tally_refused(self, order_id: str, why: str) -> None:
+        with self._saving():
+            self._event(order_id, "tally_refused", reason=why)
+
+    def tally_again(self, order_id: str, by: str) -> Entry:
+        """A person has put right what Tally refused."""
+        by = _person(by)
+        with self._saving():
+            entry = self.get(order_id)
+            if entry.status not in ("approved", "delivered"):
+                raise WrongStep(f"{order_id} is {entry.status}, so there is no invoice to send.", entry)
+            last = self.tally(order_id)
+            if last and last.action == "tally_refused":
+                self._event(order_id, "tally_again", by)
+        return entry
+
     # Looking things up
 
     _ENTRY = ("SELECT * FROM (SELECT r.order_id, received_at, message, sender, coalesce(o.status, r.status) AS status, "
-              "duplicate_of, form, checked, check_number, talk.action, talk.reason, found.detail, "
-              "hold.action, hold.detail, alone.order_id IS NOT NULL "
+              "duplicate_of, form, checked, check_number, talk.action, talk.reason, talk.detail, found.detail, "
+              "hold.action, hold.detail, alone.order_id IS NOT NULL, r.media, heard, source "
               "FROM requests r LEFT JOIN orders o USING (shop_id, order_id) "
               # the latest of these for each order: SQLite takes the other columns from the row with the max
-              "LEFT JOIN (SELECT order_id, action, reason, max(event_id) FROM events WHERE shop_id = :shop "
-              "AND action IN ('asked', 'replied', 'corrected') GROUP BY order_id) talk USING (order_id) "
+              "LEFT JOIN (SELECT order_id, action, reason, detail, max(event_id) FROM events WHERE shop_id = :shop "
+              "AND action IN ('asked', 'ask_failed', 'replied', 'corrected') GROUP BY order_id) talk USING (order_id) "
               "LEFT JOIN (SELECT order_id, detail, max(event_id) FROM events WHERE shop_id = :shop "
               "AND action = 'investigated' GROUP BY order_id) found USING (order_id) "
               "LEFT JOIN (SELECT order_id, action, detail, max(event_id) FROM events WHERE shop_id = :shop "
@@ -581,12 +679,16 @@ class OrderBook:
 
     @staticmethod
     def _entry(row: tuple) -> Entry:
-        order_id, received_at, text, sender, status, duplicate_of, form, checked, number, talk, words, found, hold, held, alone = row
+        (order_id, received_at, text, sender, status, duplicate_of, form, checked, number, talk, words, talked, found,
+         hold, held, alone, media, heard, source) = row
         until = json.loads(held)["until"] if status == "waiting" and hold == "held" else None
-        return Entry(order_id, datetime.fromisoformat(received_at), Message(text, sender), status, duplicate_of,
+        message = Message(_with_caption(text, heard), sender, _load_media(media))
+        answer = json.loads(talked or "{}").get("media") if talk == "replied" else None
+        return Entry(order_id, datetime.fromisoformat(received_at), message, status, duplicate_of,
                      _load_form(form), _load_checked(checked), number,
                      words if talk == "asked" else None, words if talk == "replied" else None,
-                     _load_suggestion(found, number), until and datetime.fromisoformat(until), bool(alone))
+                     _load_suggestion(found, number), until and datetime.fromisoformat(until), bool(alone),
+                     heard, source, _load_media(answer), words if talk == "ask_failed" else None)
 
     def get(self, order_id: str) -> Entry:
         rows = self._rows(self._ENTRY + "WHERE order_id = :id", id=order_id)
@@ -598,6 +700,10 @@ class OrderBook:
         """All of them, or only those with one status. Oldest first."""
         return [self._entry(row) for row in self._rows(
             self._ENTRY + "WHERE :status IS NULL OR status = :status", status=status)]
+
+    def count(self) -> int:
+        """How many messages there are."""
+        return self._rows("SELECT count(*) FROM requests WHERE shop_id = :shop")[0][0]
 
     def history(self, order_id: str) -> list[Event]:
         """Every step of one order, oldest first."""

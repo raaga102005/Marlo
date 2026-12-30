@@ -113,6 +113,8 @@ def headline(entry: Entry) -> str | None:
         return "Saved by Marlo, nobody checked it"
     if entry.status != "waiting":
         return None
+    if entry.not_sent:
+        return "The question did not reach the customer"
     if entry.held_until:
         return f"Marlo saves it at {entry.held_until:%H:%M} unless someone steps in"
     if entry.question or entry.reply:
@@ -136,6 +138,19 @@ def order_words(draft: Draft, shop: ShopRecords) -> list[str]:
             return product_id
     return [f"{'?' if l.quantity is None else number(l.quantity)} {l.unit or '?'} "
             f"{name(l.product_id) if l.product_id else '?'}" for l in draft.lines]
+
+
+def words(entry: Entry) -> str:
+    """What the customer wrote or said."""
+    media = entry.message.media
+    return entry.message.text or f"({media.kind if media else 'empty message'}, not written down yet)"
+
+
+def tally_line(event: Event | None) -> str:
+    """Where a draft invoice stands with Tally."""
+    if event is None or event.action == "tally_again":
+        return "Not in Tally yet. It goes there while “python connect.py run” is open."
+    return f"Tally: {event.reason}" if event.action == "tally_sent" else f"Not in Tally. {event.reason}"
 
 
 def customer_name(entry: Entry, shop: ShopRecords) -> str:
@@ -170,6 +185,11 @@ def step(event: Event) -> str:
         "delivered": f"Marked delivered by {event.by}",
         "delivery_undone": f"Delivery undone by {event.by}",
         "cancelled": f"Cancelled by {event.by}",
+        "heard": "The AI wrote down what the customer said",
+        "ask_failed": "WhatsApp could not deliver the question",
+        "tally_sent": "Invoice in Tally",
+        "tally_refused": "The invoice did not go into Tally",
+        "tally_again": f"{event.by} asked Marlo to try Tally again",
         "mistake_reported": f"Mistake reported by {event.by}",
     }.get(event.action, f"{event.action} by {event.by}")
     if event.model:
@@ -181,6 +201,8 @@ def step(event: Event) -> str:
         text += f": {'made a suggestion' if found['draft'] else 'found nothing, ask the customer'}"
         if found["lookups"]:
             text += f". Looked up: {'; '.join(found['lookups'])}"
+    if event.action == "asked" and detail.get("sent_as"):
+        text += " on WhatsApp"
     if event.reason:
         text += f": {event.reason}"
     if detail.get("marlos_mistake"):

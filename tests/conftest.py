@@ -2,8 +2,17 @@ import shutil
 
 import pytest
 
+from marlo import settings
 from marlo.records.build import SHOP_FOLDER, build
 from marlo.records.lookups import ShopRecords
+
+
+@pytest.fixture(autouse=True)
+def no_real_keys(tmp_path, monkeypatch):
+    """No test may use, or change, the keys of whoever runs it."""
+    monkeypatch.setenv("MARLO_KEYS", str(tmp_path / "keys.env"))
+    for name in (*settings.WHATSAPP, *settings.TALLY):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture(scope="session")
