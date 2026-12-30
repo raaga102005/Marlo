@@ -574,8 +574,8 @@ def test_setup_keeps_what_is_there(monkeypatch):
 def test_check_says_what_is_missing(shop, monkeypatch):
     monkeypatch.setenv("MARLO_DATABASE", str(shop.database))
     assert "not set up" in connect.main(["check"])
-    monkeypatch.setattr(connect.whatsapp, "from_settings", lambda: shop.whatsapp)
-    monkeypatch.setattr(connect.tally, "from_settings", lambda: shop.tally)
+    monkeypatch.setattr(connect.whatsapp, "from_settings", lambda shop_id: shop.whatsapp)
+    monkeypatch.setattr(connect.tally, "from_settings", lambda shop_id: shop.tally)
     del shop.books.names["LEDGER"]["Gupta General Store"]
     said = connect.main(["check"])
     assert "number +1 555 (Test)" in said and "does not have: Gupta General Store" in said
@@ -592,4 +592,4 @@ def test_the_round_ends_when_it_is_told_to(shop):
             if shop.book.entries() and shop.last().checked:
                 break
             shop.connector.stop.wait(0.05)
-    assert shop.last().checked.status == "clear" and not Inbox(shop.database).new()
+    assert shop.last().checked.status == "clear" and not Inbox(shop.database, "kirana").new()

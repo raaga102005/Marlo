@@ -13,6 +13,7 @@ already has, and the Order book itself saves an order only once.
 """
 
 import sqlite3
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
@@ -29,7 +30,7 @@ from marlo.forms import Draft, DraftLine, Investigation, Media, Message, NotSetU
 from marlo.orderbook import AlreadyDecided, CannotApprove, Changed, Decision, Entry, OrderBook, WrongStep
 from marlo.listener import Heard, listen
 from marlo.reader import read
-from marlo.records import NotFound, RecordsUnavailable
+from marlo.records import NotFound, RecordsUnavailable, store
 
 PERSON, INVESTIGATE = "person_decides", "investigate"
 REFUSED = (AlreadyDecided, CannotApprove, Changed, WrongStep, NotFound, RecordsUnavailable, ValueError)
@@ -178,7 +179,7 @@ class OrderFlow:
         """Without an `investigator`, unclear orders go to a person with no suggestion."""
         self.book, self._reader, self._model, self._investigator = book, reader, model, investigator
         self._listener = listener
-        path = book.database.with_name(f"{book.database.stem}-flow.db")
+        path = store.beside(book.database, book.shop_id, "flow.db")
         self._locks = path.with_suffix(".locks")
         try:
             self._locks.mkdir(exist_ok=True)
@@ -356,6 +357,10 @@ class OrderFlow:
         Windows too. Orders 100 apart share a file, so there are never more than 100.
         """
         self.book.get(order_id)  # NotFound for a made-up number
+        if store.is_postgres(self.book.database):  # the other program may be on another computer
+            with self._alone_online(order_id, wait):
+                yield
+            return
         lock = sqlite3.connect(self._locks / f"{int(order_id.rsplit('-', 1)[-1]) % 100:02}", timeout=wait,
                                isolation_level=None)
         try:
@@ -364,6 +369,22 @@ class OrderFlow:
             except sqlite3.OperationalError as e:
                 raise Busy(f"Marlo is still working on {order_id}. Try again in a moment.") from e
             yield
+        finally:
+            lock.close()
+
+    @contextmanager
+    def _alone_online(self, order_id: str, wait: float) -> Iterator[None]:
+        """The same, with a lock in the database. It ends with the connection, so also after a crash."""
+        lock, until = store.Postgres(self.book.database, self.book.shop_id), time.monotonic() + wait
+        try:
+            lock.start()
+            while not lock.try_lock(order_id):
+                if time.monotonic() >= until:
+                    raise Busy(f"Marlo is still working on {order_id}. Try again in a moment.")
+                time.sleep(0.2)
+            yield
+        except store.Errors as e:
+            raise RecordsUnavailable(str(e)) from e
         finally:
             lock.close()
 

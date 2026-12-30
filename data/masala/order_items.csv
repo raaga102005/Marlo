@@ -1,0 +1,6 @@
+﻿shop_id,order_id,line,product_id,unit,quantity,unit_price_rupees
+masala,SM-201,1,haldi,kg,10,205
+masala,SM-201,2,jeera,kg,5,335
+masala,SM-202,1,mirch,bori,1,6900
+masala,SM-203,1,dhaniya,kg,12,170
+masala,SM-204,1,haldi,kg,8,210

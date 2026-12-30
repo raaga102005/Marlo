@@ -489,7 +489,7 @@ class Payments:
                                 "AND action = 'sent' AND json_extract(detail, '$.sent_as') = :sent", sent=sent_as)
         if rows:
             try:
-                self.not_sent(rows[0][0], why)
+                self.not_sent(int(rows[0][0]), why)
             except NotNow:  # a newer one has been written since
                 pass
         return bool(rows)

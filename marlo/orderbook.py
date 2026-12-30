@@ -13,13 +13,11 @@ saved, so two orders can never both be promised the last bag without a person se
 
 import json
 import secrets
-import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
-from pathlib import Path
 
 from marlo.checker import check_draft, rupees
 from marlo.forms import (ASK, DECIDE, NOTE, CheckedLine, CheckedOrder, Draft, DraftLine, Form, FormItem, Investigation,
@@ -29,6 +27,7 @@ from marlo.payments import Payments
 from marlo.people import INDIA, MARLO
 from marlo.people import person as _person, reason as _reason
 from marlo.records import NotFound, RecordsUnavailable, ShopRecords
+from marlo.records import store
 from marlo.records.lookups import DATABASE, _rupees, _words
 from marlo.trust import Trust
 
@@ -199,7 +198,7 @@ def _differences(seen: CheckedOrder, now: CheckedOrder) -> list[str]:
 
 
 class OrderBook:
-    def __init__(self, shop_id: str = "kirana", database: Path = DATABASE,
+    def __init__(self, shop_id: str = "kirana", database: store.Where = DATABASE,
                  now: Callable[[], datetime] = lambda: datetime.now(INDIA),
                  pick: Callable[[int], bool] = lambda one_in: secrets.randbelow(one_in) == 0):
         """`pick` draws the one order in so many that a person checks at random."""
@@ -207,19 +206,19 @@ class OrderBook:
         self.trust = Trust(self)
         self.payments = Payments(self)
         self._pick = pick
-        self.database = Path(database)
-        self.media = folder_for(self.database)
+        self.database = store.place(database)
+        self.media = folder_for(self.database, shop_id)
         self._now = now
         self.shop = ShopRecords(shop_id, database)  # its own read-only connection
         try:
-            self._db = sqlite3.connect(f"{Path(database).resolve().as_uri()}?mode=rw", uri=True,
-                                       isolation_level=None)
-        except sqlite3.Error as e:
+            self._db = store.connect(self.database, shop_id, write=True)
+        except store.Errors as e:
             self.shop.close()
             raise RecordsUnavailable(str(e)) from e
         try:
-            self._db.execute("PRAGMA foreign_keys = ON")
-            if self._rows("PRAGMA user_version") != [(5,)]:
+            if not store.is_postgres(self.database):
+                self._db.execute("PRAGMA foreign_keys = ON")
+            if store.version(self._db) != store.VERSION:
                 raise RecordsUnavailable("This database is from an older Marlo. Your orders are safe. Run: python -m marlo.records.build")
         except Exception:
             self.close()
@@ -244,7 +243,7 @@ class OrderBook:
             self._db.execute("BEGIN IMMEDIATE")
             yield
             self._db.execute("COMMIT")
-        except sqlite3.Error as e:
+        except store.Errors as e:
             raise RecordsUnavailable(f"Nothing was saved: {e}") from e
         finally:
             if self._db.in_transaction:
@@ -253,7 +252,7 @@ class OrderBook:
     def _rows(self, sql: str, **values) -> list[tuple]:
         try:
             return self._db.execute(sql, {"shop": self.shop_id, **values}).fetchall()
-        except sqlite3.Error as e:
+        except store.Errors as e:
             raise RecordsUnavailable(str(e)) from e
 
     def _add(self, table: str, **values) -> None:
@@ -293,7 +292,7 @@ class OrderBook:
         """The last order with these words from this sender within a day, before `order_id`."""
         return next((id_ for id_, text, when in self._rows(
             "SELECT order_id, message || ' ' || coalesce(heard, ''), received_at FROM requests WHERE shop_id = :shop "
-            "AND sender IS :sender AND (:id IS NULL OR rowid < (SELECT rowid FROM requests WHERE shop_id = :shop "
+            "AND coalesce(sender, '') = coalesce(:sender, '') AND (:id IS NULL OR rowid < (SELECT rowid FROM requests WHERE shop_id = :shop "
             "AND order_id = :id)) ORDER BY rowid DESC", sender=message.sender, id=order_id)
             if at - datetime.fromisoformat(when) <= SAME_MESSAGE and _words(text) == _words(message.text)), None)
 
@@ -668,16 +667,19 @@ class OrderBook:
               "duplicate_of, form, checked, check_number, talk.action, talk.reason, talk.detail, found.detail, "
               "hold.action, hold.detail, alone.order_id IS NOT NULL, r.media, heard, source "
               "FROM requests r LEFT JOIN orders o USING (shop_id, order_id) "
-              # the latest of these for each order: SQLite takes the other columns from the row with the max
-              "LEFT JOIN (SELECT order_id, action, reason, detail, max(event_id) FROM events WHERE shop_id = :shop "
-              "AND action IN ('asked', 'ask_failed', 'replied', 'corrected') GROUP BY order_id) talk USING (order_id) "
-              "LEFT JOIN (SELECT order_id, detail, max(event_id) FROM events WHERE shop_id = :shop "
-              "AND action = 'investigated' GROUP BY order_id) found USING (order_id) "
-              "LEFT JOIN (SELECT order_id, action, detail, max(event_id) FROM events WHERE shop_id = :shop "
-              "AND action IN ('held', 'hold_ended', 'asked', 'corrected', 'changed') GROUP BY order_id) hold USING (order_id) "
+              # the latest of these for each order
+              "LEFT JOIN (SELECT order_id, action, reason, detail FROM events WHERE shop_id = :shop AND event_id IN ("
+              "SELECT max(event_id) FROM events WHERE shop_id = :shop AND action IN ('asked', 'ask_failed', 'replied', "
+              "'corrected') GROUP BY order_id)) talk USING (order_id) "
+              "LEFT JOIN (SELECT order_id, detail FROM events WHERE shop_id = :shop AND event_id IN ("
+              "SELECT max(event_id) FROM events WHERE shop_id = :shop AND action = 'investigated' GROUP BY order_id)) "
+              "found USING (order_id) "
+              "LEFT JOIN (SELECT order_id, action, detail FROM events WHERE shop_id = :shop AND event_id IN ("
+              "SELECT max(event_id) FROM events WHERE shop_id = :shop AND action IN ('held', 'hold_ended', 'asked', "
+              "'corrected', 'changed') GROUP BY order_id)) hold USING (order_id) "
               "LEFT JOIN (SELECT DISTINCT order_id FROM events WHERE shop_id = :shop "
               f"AND action = 'approved' AND by = '{MARLO}') alone USING (order_id) "
-              "WHERE r.shop_id = :shop ORDER BY r.rowid) ")
+              "WHERE r.shop_id = :shop ORDER BY r.rowid) entry ")
 
     @staticmethod
     def _entry(row: tuple) -> Entry:

@@ -8,12 +8,13 @@ Prices and amounts are Decimal rupees; quantities are Decimal.
 """
 
 import re
-import sqlite3
 import unicodedata
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
+
+from . import store
 
 DATABASE = Path(__file__).resolve().parents[2] / "data" / "shop.db"
 
@@ -153,18 +154,22 @@ def _match(text: str, names: list[tuple[str, str]]) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+def _customer(row: tuple) -> Customer:
+    *who, limit, days = row
+    return Customer(*who, credit_limit=_rupees(limit), credit_days=days)
+
+
 def _pairs(names: dict[str, tuple[str, ...]]) -> list[tuple[str, str]]:
     return [(id_, name) for id_, known_as in names.items() for name in known_as]
 
 
 class ShopRecords:
-    def __init__(self, shop_id: str = "kirana", database: Path = DATABASE):
+    def __init__(self, shop_id: str = "kirana", database: store.Where = DATABASE):
         self.shop_id = shop_id
         try:
-            # mode=ro: SQLite itself refuses any write, and a missing file is an error.
-            self._db = sqlite3.connect(f"{Path(database).resolve().as_uri()}?mode=ro", uri=True)
-        except sqlite3.Error as e:
-            raise RecordsUnavailable(f"Cannot open {database}. Run: python -m marlo.records.build") from e
+            self._db = store.connect(database, shop_id)  # read-only: the database itself refuses any write
+        except store.Errors as e:
+            raise RecordsUnavailable(f"Cannot open {store.called(database)}. Run: python -m marlo.records.build") from e
         try:
             if not self._rows("SELECT 1 FROM shops WHERE shop_id = :shop"):
                 raise NotFound(f"No shop {shop_id!r}")
@@ -184,7 +189,7 @@ class ShopRecords:
     def _rows(self, sql: str, **values) -> list[tuple]:
         try:
             return self._db.execute(sql, {"shop": self.shop_id, **values}).fetchall()
-        except sqlite3.Error as e:
+        except store.Errors as e:
             raise RecordsUnavailable(str(e)) from e
 
     def _names(self, sql: str) -> dict[str, tuple[str, ...]]:
@@ -196,8 +201,12 @@ class ShopRecords:
     # Products
 
     def list_products(self) -> list[Product]:
-        return [self.get_product(id_) for (id_,) in self._rows(
-            "SELECT product_id FROM products WHERE shop_id = :shop ORDER BY rowid")]
+        units: dict[str, list[Unit]] = {}
+        for id_, unit, size, price in self._rows("SELECT product_id, unit, size_milli, price_paise FROM product_units "
+                                                 "WHERE shop_id = :shop ORDER BY size_milli"):
+            units.setdefault(id_, []).append(Unit(unit, _quantity(size), _rupees(price)))
+        return [Product(*row, units=tuple(units.get(row[0], ()))) for row in self._rows(
+            "SELECT product_id, name, name_hi, category, base_unit FROM products WHERE shop_id = :shop ORDER BY rowid")]
 
     def get_product(self, product_id: str) -> Product:
         rows = self._rows(
@@ -269,6 +278,9 @@ class ShopRecords:
 
     # People
 
+    def name(self) -> str:
+        return self._rows("SELECT name FROM shops WHERE shop_id = :shop")[0][0]
+
     def list_staff(self) -> list[Person]:
         return [Person(*row) for row in self._rows(
             "SELECT name, role FROM staff WHERE shop_id = :shop ORDER BY rowid")]
@@ -276,8 +288,9 @@ class ShopRecords:
     # Customers
 
     def list_customers(self) -> list[Customer]:
-        return [self.get_customer(id_) for (id_,) in self._rows(
-            "SELECT customer_id FROM customers WHERE shop_id = :shop ORDER BY rowid")]
+        return [_customer(row) for row in self._rows(
+            "SELECT customer_id, name, contact, phone, area, credit_limit_paise, credit_days "
+            "FROM customers WHERE shop_id = :shop ORDER BY rowid")]
 
     def get_customer(self, customer_id: str) -> Customer:
         rows = self._rows(
@@ -285,8 +298,7 @@ class ShopRecords:
             "FROM customers WHERE shop_id = :shop AND customer_id = :id", id=customer_id)
         if not rows:
             raise NotFound(f"No customer {customer_id!r}")
-        *who, limit, days = rows[0]
-        return Customer(*who, credit_limit=_rupees(limit), credit_days=days)
+        return _customer(rows[0])
 
     def customer_names(self) -> dict[str, tuple[str, ...]]:
         """Every name and nickname of each customer, and the person behind it."""

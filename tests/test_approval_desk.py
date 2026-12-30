@@ -275,6 +275,8 @@ def test_what_counts_as_a_phone_number():
 
 # Starting up, and trouble
 
+
+@pytest.mark.sqlite_file
 def test_the_first_start_builds_the_shop_and_offers_examples(tmp_path, monkeypatch):
     monkeypatch.setenv("MARLO_DATABASE", str(tmp_path / "new.db"))
     at = start(None)
@@ -496,7 +498,7 @@ def test_where_an_invoice_stands_with_tally(book, monkeypatch):
 
 
 def test_the_desk_says_when_whatsapp_messages_are_stuck(book):
-    with whatsapp.Inbox(book.database, now=lambda: datetime.now(INDIA) - timedelta(minutes=9)) as inbox:
+    with whatsapp.Inbox(book.database, "kirana", now=lambda: datetime.now(INDIA) - timedelta(minutes=9)) as inbox:
         inbox._keep("whatsapp:w1", {"type": "text"}, SHARMA)
     assert "1 WhatsApp message has arrived" in said(start())
 
@@ -576,7 +578,7 @@ def test_sending_through_whatsapp_from_the_desk(book, monkeypatch):
     monkeypatch.setattr(whatsapp.WhatsApp, "send", lambda self, to, text: sent.append((to, text)) or "wamid.9")
     book.payments.approve(draft(book), "exactly this", ASHA)
     assert "send reminder" not in keys(payer())  # they have not written in the last 24 hours
-    with whatsapp.Inbox(book.database) as inbox:
+    with whatsapp.Inbox(book.database, "kirana") as inbox:
         inbox._keep("whatsapp:w9", {"type": "text"}, "+910000000010", datetime.now(INDIA))
     at = press(payer(RAVI), "send reminder")
     assert sent == [("+910000000010", "exactly this")] and "Sent on WhatsApp" in said(at)

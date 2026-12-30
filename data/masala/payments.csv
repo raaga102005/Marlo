@@ -1,0 +1,3 @@
+﻿shop_id,payment_id,paid_on,customer_id,order_id,amount_rupees,method
+masala,SP-31,2026-12-14,hotel-shipra,SM-201,3725.00,UPI
+masala,SP-32,2026-12-19,tiwari-namkeen,,3000.00,cash

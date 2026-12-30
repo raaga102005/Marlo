@@ -170,7 +170,7 @@ class Trust:
                 order["changed"] = True
             if action == "approved" and by != MARLO:
                 order["checked"], order["customer"] = event, customer
-            if mistake:
+            if mistake in (1, "true"):  # SQLite's answer, and PostgreSQL's
                 order["mistake"] = event
         clean, wrong = {}, {}
         for order in orders.values():

@@ -8,6 +8,7 @@ Leave out --from when a clerk typed the message; then it must say whose order it
 import argparse
 import sys
 
+from marlo import settings
 from marlo.checker import check, rupees
 from marlo.forms import CheckedOrder, Message, NotSetUp
 from marlo.reader import ReaderFailed, read
@@ -37,7 +38,8 @@ if __name__ == "__main__":
     parser.add_argument("--from", dest="sender", help="the customer's phone number")
     options = parser.parse_args()
     try:
-        with ShopRecords() as records:
+        settings.load()
+        with ShopRecords(settings.shop(), settings.database()) as records:
             form = read(Message(options.text, options.sender)).answer
             print(show(check(form, options.sender, records), records))
     except (NotSetUp, ReaderFailed, RecordsUnavailable) as e:

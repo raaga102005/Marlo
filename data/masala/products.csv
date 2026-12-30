@@ -1,0 +1,6 @@
+﻿shop_id,product_id,name,name_hi,category,base_unit,stock
+masala,haldi,Turmeric Powder,हल्दी पाउडर,Spices,kg,220
+masala,mirch,Red Chilli Powder,लाल मिर्च पाउडर,Spices,kg,180
+masala,dhaniya,Coriander Powder,धनिया पाउडर,Spices,kg,150
+masala,jeera,Cumin Seeds,जीरा,Spices,kg,90
+masala,sugar,Sugar,चीनी,Staples,kg,300

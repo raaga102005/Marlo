@@ -41,7 +41,7 @@ class Shop:
         with closing(sqlite3.connect(self.database)) as db:
             [(n,)] = db.execute("SELECT count(*) FROM payments").fetchall()
             db.execute("INSERT INTO payments VALUES ('kirana', ?, ?, ?, ?, ?, 'UPI')",
-                       (f"NEW-{n}", day.isoformat(), customer, order, amount * 100))
+                       (f"DESK-NEW-{n}", day.isoformat(), customer, order, amount * 100))
             db.commit()
 
     def draft(self, customer=BALAJI):
@@ -173,13 +173,13 @@ class Meta:
 
 
 def send(shop, meta, draft_id, by=ASHA):
-    with Inbox(shop.database, now=lambda: shop.time) as inbox:
+    with Inbox(shop.database, "kirana", now=lambda: shop.time) as inbox:
         return send_reminder(WhatsApp("token", "555", httpx.MockTransport(meta)), inbox, shop.book, draft_id, by)
 
 
 def wrote(shop, phone=BALAJI_PHONE):
     """The customer wrote an hour ago, so WhatsApp allows an answer."""
-    with Inbox(shop.database, now=lambda: shop.time) as inbox:
+    with Inbox(shop.database, "kirana", now=lambda: shop.time) as inbox:
         inbox._keep(SOURCE + "in1", {"type": "text", "text": {"body": "ok"}}, phone, shop.time - timedelta(hours=1))
 
 
@@ -272,7 +272,7 @@ def test_news_that_it_did_not_arrive_reopens_the_reminder(shop):
     wrote(shop)
     r = shop.approved()
     send(shop, Meta(), r.draft_id)
-    with Inbox(shop.database, now=lambda: shop.time) as inbox:
+    with Inbox(shop.database, "kirana", now=lambda: shop.time) as inbox:
         inbox.done(SOURCE + "in1")
         inbox._keep("failed:wamid.1", {"id": "wamid.1", "errors": [{"code": 131047}]})
     Connector(shop.database, now=lambda: shop.time, say=lambda text: None).work()
@@ -426,6 +426,8 @@ def test_the_bench_can_be_won_but_not_by_always_being_friendly():
 
 # The history
 
+
+@pytest.mark.sqlite_file
 def test_a_rebuild_keeps_everything_and_nothing_can_be_changed(shop, folder):
     r = shop.approved()
     build(folder, shop.database)
@@ -436,10 +438,11 @@ def test_a_rebuild_keeps_everything_and_nothing_can_be_changed(shop, folder):
                 db.execute(change)
 
 
+@pytest.mark.sqlite_file
 def test_a_book_from_block_10_is_upgraded(shop, folder):
     shop.book.close()
     with closing(sqlite3.connect(shop.database)) as db:
-        db.executescript("DROP TABLE payment_events; PRAGMA user_version = 4;")
+        db.executescript("DROP TABLE sessions; DROP TABLE logins; DROP TABLE payment_events; PRAGMA user_version = 4;")
     with pytest.raises(RecordsUnavailable, match="older Marlo"):
         OrderBook(database=shop.database)
     build(folder, shop.database)

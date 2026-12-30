@@ -17,6 +17,7 @@ from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
 
+from marlo import settings
 from marlo.bench.cases import BadCases, Case, Line
 from marlo.bench.scoring import CAUGHT, CORRECT, MISSED, Result, _show, run
 from marlo.checker import check, rupees
@@ -134,7 +135,8 @@ def main(arguments: list[str]) -> str:
     parser.add_argument("--prepared", action="store_true", help="use the prepared answers instead of the AI")
     parser.add_argument("--pause", type=float, default=5, help="seconds between messages (5)")
     o = parser.parse_args(arguments)
-    with OrderBook() as book:
+    settings.load()
+    with OrderBook(settings.shop(), settings.database()) as book:
         if o.prepared:
             return summary(practise(book, None, PREPARED, o.file))
         from marlo.reader import make_reader, model_and_prices

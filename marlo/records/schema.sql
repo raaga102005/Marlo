@@ -9,7 +9,7 @@ CREATE TABLE shops (
     city    TEXT NOT NULL
 ) STRICT;
 
--- Who may decide on orders. The desk shows these names; real logins come in block 12.
+-- Who may decide on orders. Someone who is not on this list cannot sign in either (block 12).
 CREATE TABLE staff (
     shop_id TEXT NOT NULL REFERENCES shops,
     name    TEXT NOT NULL,
@@ -250,5 +250,24 @@ BEGIN SELECT RAISE(ABORT, 'history cannot be changed'); END;
 CREATE TRIGGER payment_events_never_go BEFORE DELETE ON payment_events
 BEGIN SELECT RAISE(ABORT, 'history cannot be deleted'); END;
 
--- 0 is from before the Order book, 1 before the Approval desk, 2 before Trust, 3 before Connections, 4 before Payments
-PRAGMA user_version = 5;
+-- Who may sign in, and to which shop (block 12). One username belongs to one shop. Rows are never deleted.
+-- These two tables are asked before the shop is known, so only marlo/logins.py may use them.
+CREATE TABLE logins (
+    username      TEXT PRIMARY KEY,                  -- in small letters
+    shop_id       TEXT NOT NULL,
+    name          TEXT NOT NULL,                     -- the name in `staff`; the role comes from there
+    password_hash TEXT NOT NULL,
+    active        INTEGER NOT NULL DEFAULT 1,
+    tries         INTEGER NOT NULL DEFAULT 0,        -- wrong passwords in a row
+    wait_until    TEXT                               -- after too many of them
+) STRICT;
+
+CREATE TABLE sessions (
+    token_hash TEXT PRIMARY KEY,                     -- the browser has the token itself
+    username   TEXT NOT NULL REFERENCES logins,
+    until      TEXT NOT NULL
+) STRICT;
+
+-- 0 is from before the Order book, 1 before the Approval desk, 2 before Trust, 3 before Connections, 4 before
+-- Payments, 5 before Logins
+PRAGMA user_version = 6;

@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
+import on_postgres
 import pytest
 
 from marlo import practice
@@ -73,6 +74,10 @@ def new_shop(folder, tmp_path):
     shop.book.close()
 
 
+def copy(database, to):
+    return on_postgres.copy(database, to) if on_postgres.ADMIN else Path(shutil.copy(database, to))
+
+
 @pytest.fixture(scope="module")
 def trusted(tmp_path_factory):
     """Mishra Tea Stall has 20 clean orders and the owner lets its small orders pass. Made once, then copied."""
@@ -85,7 +90,7 @@ def trusted(tmp_path_factory):
 
 @pytest.fixture
 def shop(trusted, tmp_path):
-    shop = Shop(Path(shutil.copy(trusted, tmp_path / "shop.db")))
+    shop = Shop(copy(trusted, tmp_path / "shop.db"))
     shop.count = 100
     yield shop
     shop.flow.close()
@@ -402,12 +407,13 @@ def test_two_programs_save_it_once(shop):
         shop.book.save_alone(entry.order_id)
 
 
+@pytest.mark.sqlite_file
 def test_an_order_book_from_before_trust_is_upgraded(shop, folder):
     entries = len(shop.book.entries())
     shop.flow.close()
     shop.book.close()
     with closing(sqlite3.connect(shop.database)) as db:
-        db.executescript("DROP TABLE payment_events; DROP TABLE trust_events; DROP TABLE practice_reports; DROP TABLE inbox; DROP INDEX requests_source; "
+        db.executescript("DROP TABLE sessions; DROP TABLE logins; DROP TABLE payment_events; DROP TABLE trust_events; DROP TABLE practice_reports; DROP TABLE inbox; DROP INDEX requests_source; "
                          "ALTER TABLE requests DROP COLUMN media; ALTER TABLE requests DROP COLUMN heard; "
                          "ALTER TABLE requests DROP COLUMN source; PRAGMA user_version = 2;")
     build(folder, shop.database)
@@ -420,6 +426,7 @@ def test_an_order_book_from_before_trust_is_upgraded(shop, folder):
         assert db.execute(tables).fetchall() == new.execute(tables).fetchall()
 
 
+@pytest.mark.sqlite_file
 def test_a_rebuild_keeps_the_trust_and_its_history_cannot_change(shop, folder):
     build(folder, shop.database)
     assert shop.trust.state().level("mishra-tea") == ASK_WHEN_RISKY

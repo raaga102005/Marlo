@@ -4,6 +4,7 @@ import secrets
 from pathlib import Path
 
 from marlo.forms import OTHER, PHOTO, VOICE, Media
+from marlo.records import store
 
 UNHEARD = "[?]"  # how the AI marks what it could not make out
 LARGEST = 12_000_000  # bytes. Gemini takes 20 MB in one request, and sending makes a file a third bigger
@@ -31,8 +32,8 @@ def type_of(name: str, mime: str | None) -> str | None:
     return {e: m for m, (_, e, _) in TYPES.items()}.get({"jpeg": "jpg", "opus": "ogg"}.get(ending, ending))
 
 
-def folder_for(database: Path) -> Path:
-    return database.with_name(f"{database.stem}-media")
+def folder_for(database: store.Where, shop_id: str) -> Path:
+    return store.beside(database, shop_id, "media")
 
 
 def keep(folder: Path, data: bytes, mime: str | None) -> Media:
