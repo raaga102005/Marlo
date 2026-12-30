@@ -7,11 +7,14 @@ because Meta only sends a message again if it did not get one. What becomes of a
 import hashlib
 import hmac
 import json
+import re
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
+from urllib.parse import quote
 
 import httpx
 
@@ -20,6 +23,10 @@ from marlo.forms import NotSetUp
 from marlo.media import LARGEST
 from marlo.people import INDIA
 from marlo.records import RecordsUnavailable
+
+if TYPE_CHECKING:
+    from marlo.orderbook import OrderBook
+    from marlo.payments import Reminder
 
 GRAPH = "https://graph.facebook.com/v26.0"
 WINDOW = timedelta(hours=24)  # after a customer's last message. Later, WhatsApp takes only templates it approved
@@ -33,7 +40,11 @@ MEANING = {
 
 
 class WhatsAppFailed(Exception):
-    """WhatsApp did not do what was asked. The text can be shown to a person."""
+    """WhatsApp did not do what was asked. The text can be shown to a person. `unsure`: it may have gone out all the same."""
+
+    def __init__(self, text: str, unsure: bool = False):
+        super().__init__(text)
+        self.unsure = unsure
 
 
 @dataclass(frozen=True)
@@ -63,7 +74,8 @@ class WhatsApp:
             reply = self._http.request(method, url, **values)
             data = reply.json()
         except (httpx.HTTPError, ValueError) as e:
-            raise WhatsAppFailed(f"WhatsApp cannot be reached: {type(e).__name__}") from e
+            raise WhatsAppFailed(f"WhatsApp cannot be reached: {type(e).__name__}",
+                                 not isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))) from e
         if reply.is_error or not isinstance(data, dict) or "error" in data:
             raise WhatsAppFailed(_reason(data.get("error") or {}) if isinstance(data, dict) else "WhatsApp gave no answer")
         return data
@@ -99,7 +111,7 @@ class WhatsApp:
         try:
             return sent["messages"][0]["id"]
         except (KeyError, IndexError, TypeError) as e:
-            raise WhatsAppFailed("WhatsApp did not confirm the message. Look in WhatsApp whether it went out.") from e
+            raise WhatsAppFailed("WhatsApp did not confirm the message. Look in WhatsApp whether it went out.", True) from e
 
 
 def from_settings() -> WhatsApp | None:
@@ -207,6 +219,31 @@ def send_question(service: WhatsApp, inbox: Inbox, to: str | None, question: str
     if not inbox.may_write(to):
         raise WhatsAppFailed(MEANING[131047] + " Call them, or write from your own phone.")
     return service.send(to, question.strip())
+
+
+def number(phone: str) -> str:
+    """A customer's phone number the way WhatsApp writes it. Empty without a country code."""
+    digits = re.sub(r"\D", "", phone)
+    return f"+{digits}" if phone.strip().startswith("+") and digits else ""
+
+
+def link(phone: str, text: str) -> str | None:
+    """Opens WhatsApp on the person's own phone or computer with the words filled in. They still press send there."""
+    to = number(phone)
+    return to and f"https://wa.me/{to[1:]}?text={quote(text)}" or None
+
+
+def send_reminder(service: WhatsApp, inbox: Inbox, book: "OrderBook", draft_id: int, by: str) -> "Reminder":
+    """Send a payment reminder that a person approved, exactly as approved, and only once."""
+    reminder = book.payments.start_sending(draft_id, by)
+    to = number(book.payments.account(reminder.customer_id).customer.phone)
+    try:
+        sent_as = send_question(service, inbox, to, reminder.text)
+    except Exception as e:
+        if not getattr(e, "unsure", False):  # else a person has to look whether it went out
+            book.payments.not_sent(draft_id, str(e))
+        raise
+    return book.payments.sent(draft_id, by, sent_as)
 
 
 def need_setup() -> NotSetUp:

@@ -499,3 +499,94 @@ def test_the_desk_says_when_whatsapp_messages_are_stuck(book):
     with whatsapp.Inbox(book.database, now=lambda: datetime.now(INDIA) - timedelta(minutes=9)) as inbox:
         inbox._keep("whatsapp:w1", {"type": "text"}, SHARMA)
     assert "1 WhatsApp message has arrived" in said(start())
+
+
+# Payments (block 11). The desk uses today's real date, so these only rely on bills that stay late.
+
+BALAJI = "balaji-mart"
+
+
+def payer(you=ASHA, customer=BALAJI):
+    at = AppTest.from_file(APP, default_timeout=20)
+    at.session_state["you"], at.session_state["view"], at.session_state["payer"] = you, "payments", customer
+    return ok(at.run())
+
+
+def test_a_reminder_is_written_approved_and_noted_as_sent(book):
+    at = press(start(view="payments"), f"open payer {BALAJI}")
+    at = press(at, "standard reminder")
+    r = book.payments.account(BALAJI).reminder
+    assert r.state == "draft" and "i sent it" not in keys(at)
+    at.text_area(key=f"reminder {r.draft_id}").set_value(r.text + "\nShukriya")
+    at = press(at, "approve reminder")
+    r = book.payments.account(BALAJI).reminder
+    assert (r.state, r.approved_by, r.text[-8:]) == ("approved", ASHA, "Shukriya")
+    assert "send reminder" not in keys(at)  # WhatsApp is not connected
+    at = press(at, "i sent it")
+    assert "Reminded on" in said(at) and "standard reminder" not in keys(at)
+    assert "approved the reminder" in " ".join(m.value for m in at.markdown)
+
+
+def test_nobody_reminds_without_a_name(book):
+    at = payer(None)
+    assert at.button(key="suggest reminder").disabled and "Choose your name" in said(at)
+    book.payments.approve(draft(book), "words", ASHA)
+    at = payer(None)
+    assert at.button(key="i sent it").disabled
+
+
+def draft(book):
+    from marlo.followup import write_reminder
+    return write_reminder(book, BALAJI).draft_id
+
+
+def test_without_a_key_the_suggestion_is_the_standard_text(book, monkeypatch):
+    monkeypatch.delenv(reader.KEY, raising=False)
+    at = press(payer(), "suggest reminder")
+    assert book.payments.account(BALAJI).reminder.proposal.standard
+    assert "nobody looked at their history" in " ".join(c.value for c in at.caption)
+
+
+def test_a_promise_is_written_down_and_then_over(book):
+    at, form = payer(), f"said {BALAJI} 0"
+    at = ok(at.selectbox(key=f"{form} kind").set_value("promised").run())
+    at.number_input(key=f"{form} amount").set_value(5000)
+    at.date_input(key=f"{form} until").set_value(book.payments.today + timedelta(days=2))
+    at = press(at, "keep note")
+    assert "They promised ₹5,000" in said(at) and "suggest reminder" not in keys(at)
+    note = book.payments.account(BALAJI).notes[0]
+    at = press(at, f"settle {note.note_id}")
+    assert "suggest reminder" in keys(at)
+
+
+def test_a_reminder_that_no_longer_fits_can_only_be_put_away(book):
+    id_ = draft(book)
+    book.payments.approve(id_, "words", ASHA)
+    book.payments.says_paid(BALAJI, "ho gaya", RAVI)
+    at = payer()
+    assert "Do not send the reminder" in said(at) and "i sent it" not in keys(at)
+    press(at, "drop")
+    assert book.payments.account(BALAJI).reminder.state == "dropped"
+
+
+def test_sending_through_whatsapp_from_the_desk(book, monkeypatch):
+    sent = []
+    for name in settings.WHATSAPP:
+        monkeypatch.setenv(name, "x")
+    monkeypatch.setattr(whatsapp.WhatsApp, "send", lambda self, to, text: sent.append((to, text)) or "wamid.9")
+    book.payments.approve(draft(book), "exactly this", ASHA)
+    assert "send reminder" not in keys(payer())  # they have not written in the last 24 hours
+    with whatsapp.Inbox(book.database) as inbox:
+        inbox._keep("whatsapp:w9", {"type": "text"}, "+910000000010", datetime.now(INDIA))
+    at = press(payer(RAVI), "send reminder")
+    assert sent == [("+910000000010", "exactly this")] and "Sent on WhatsApp" in said(at)
+
+
+def test_a_message_about_a_payment_can_be_noted(book):
+    id_ = new(book, sender="+91 00000 00010", text="Kal payment kar dunga", is_order=False)
+    at = press(start(order=id_), f"payment {id_}")
+    assert book.get(id_).status == "rejected"
+    assert at.text_area(key=f"said {BALAJI} 0 words").value == "Kal payment kar dunga"
+    at = ok(at.selectbox(key=f"said {BALAJI} 0 kind").set_value("noted").run())
+    press(at, "keep note")
+    assert book.payments.account(BALAJI).notes[0].words == "Kal payment kar dunga"

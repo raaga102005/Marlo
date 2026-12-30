@@ -25,6 +25,7 @@ from marlo.checker import check_draft, rupees
 from marlo.forms import (ASK, DECIDE, NOTE, CheckedLine, CheckedOrder, Draft, DraftLine, Form, FormItem, Investigation,
                          Media, Message, Problem, Suggestion)
 from marlo.media import UNHEARD, folder_for
+from marlo.payments import Payments
 from marlo.people import INDIA, MARLO
 from marlo.people import person as _person, reason as _reason
 from marlo.records import NotFound, RecordsUnavailable, ShopRecords
@@ -204,6 +205,7 @@ class OrderBook:
         """`pick` draws the one order in so many that a person checks at random."""
         self.shop_id = shop_id
         self.trust = Trust(self)
+        self.payments = Payments(self)
         self._pick = pick
         self.database = Path(database)
         self.media = folder_for(self.database)
@@ -217,7 +219,7 @@ class OrderBook:
             raise RecordsUnavailable(str(e)) from e
         try:
             self._db.execute("PRAGMA foreign_keys = ON")
-            if self._rows("PRAGMA user_version") != [(4,)]:
+            if self._rows("PRAGMA user_version") != [(5,)]:
                 raise RecordsUnavailable("This database is from an older Marlo. Your orders are safe. Run: python -m marlo.records.build")
         except Exception:
             self.close()

@@ -84,6 +84,8 @@ class Connector:
         """Deal with one thing from the inbox. False: not yet, try again next round."""
         if not row.source.startswith(SOURCE):
             sent_as, why = failure(row.body)
+            if book.payments.failed_as(sent_as, why):
+                return True
             order_id = book.asked_as(sent_as)
             if order_id:
                 book.question_failed(order_id, why)

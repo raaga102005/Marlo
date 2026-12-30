@@ -10,6 +10,7 @@ nobody can approve something they have not seen.
 
 import os
 import sqlite3
+from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 from threading import Lock
@@ -22,10 +23,13 @@ from marlo.bench.scoring import CAUGHT, CORRECT, MISSED
 from marlo.checker import rupees
 from marlo.desk import plain
 from marlo.flow import Busy, OrderFlow
+from marlo.followup import FIRM, GENTLE, WAIT, make_follow_up, write_reminder
 from marlo.investigator import make_investigator
 from marlo.forms import ASK, DECIDE, NOTE, PHOTO, Draft, DraftLine, Media, Message, NotSetUp
 from marlo.media import ENDINGS, LARGEST, keep, type_of
 from marlo.orderbook import AlreadyDecided, CannotApprove, Changed, Decision, Entry, OrderBook, WrongStep
+from marlo.payments import (APPROVED, BROKEN, DISPUTED, DRAFT, LONGEST_PAUSE, NOTED, OPEN, PAUSED, PROMISED, SAYS_PAID,
+                            SENDING, Account, newest_payment)
 from marlo.records import NotFound, RecordsUnavailable
 from marlo.records.build import BadData, ensure
 from marlo.records.lookups import DATABASE
@@ -33,7 +37,7 @@ from marlo.trust import ASK_WHEN_RISKY, HIGHEST, LEVELS, Settings
 
 state = st.session_state
 VIEWS = {"decide": "To decide", "deliver": "To deliver", "closed": "Closed", "add": "Add a message",
-         "trust": "Trust"}
+         "payments": "Payments", "trust": "Trust"}
 MOST_SHOWN = 100
 
 
@@ -101,7 +105,11 @@ def open_order(order_id: str | None) -> None:
 
 
 def show_view() -> None:
-    state.order = None
+    state.order = state.payer = None
+
+
+def open_payer(customer_id: str | None) -> None:
+    state.payer = customer_id
 
 
 def ask_book(do, done) -> None:
@@ -189,6 +197,79 @@ def close_not_an_order(order_id: str, check_number: int, by: str) -> None:
     """Marlo was right that this is no order."""
     ask_flow(lambda flow: flow.reject(order_id, by, desk.NOT_AN_ORDER, check_number),
              lambda d: f"{order_id} closed without an order.")
+
+
+def close_about_payment(order_id: str, check_number: int, by: str, customer_id: str, words: str) -> None:
+    """No order, but something to know about a payment: keep the customer's words where payments are followed up."""
+    close_not_an_order(order_id, check_number, by)
+    state.view, state.order = "payments", None
+    open_payer(customer_id)
+    state[f"words from {customer_id}"] = words
+
+
+# Payments. The same: every button only asks, and marlo/payments.py checks again.
+
+def suggest_reminder(book: OrderBook, customer_id: str, with_ai: bool) -> None:
+    try:
+        write_reminder(book, customer_id, make_follow_up(database=book.database, shop_id=book.shop_id) if with_ai else None,
+                       model_name())
+    except (RecordsUnavailable, ValueError) as e:
+        say("error", str(e))
+
+
+def approve_reminder(draft_id: int, by: str) -> None:
+    ask_book(lambda book: book.payments.approve(draft_id, state.get(f"reminder {draft_id}"), by),
+             lambda _: "Approved. It has not been sent yet.")
+
+
+def drop_reminder(draft_id: int, by: str) -> None:
+    ask_book(lambda book: book.payments.drop(draft_id, by), lambda _: "This reminder will not be sent.")
+
+
+def reminder_sent(draft_id: int, by: str) -> None:
+    ask_book(lambda book: book.payments.sent(draft_id, by), lambda _: "Noted as sent.")
+
+
+def reminder_not_sent(draft_id: int, by: str) -> None:
+    ask_book(lambda book: book.payments.not_sent(draft_id, f"{by} looked, and it did not go out.", by),
+             lambda _: "Then it can be sent again.")
+
+
+def send_reminder(draft_id: int, by: str) -> None:
+    def send(book: OrderBook):
+        with whatsapp.Inbox(book.database) as inbox:
+            return whatsapp.send_reminder(whatsapp.from_settings(), inbox, book, draft_id, by)
+    ask_book(send, lambda _: "Sent on WhatsApp.")
+
+
+def wait_for(draft_id: int, a: Account, by: str) -> None:
+    def do(book: OrderBook):
+        book.payments.drop(draft_id, by)
+        return book.payments.pause(a.customer.customer_id, a.reminder.proposal.wait_until,
+                                   " ".join(a.reminder.proposal.because), by)
+    ask_book(do, lambda now: f"{now.hold}")
+
+
+def keep_note(customer_id: str, form: str, by: str) -> None:
+    kind, words = state.get(f"{form} kind"), state.get(f"{form} words")
+    amount, until = state.get(f"{form} amount"), state.get(f"{form} until")
+
+    def keep(book: OrderBook) -> Account:
+        p = book.payments
+        return {PROMISED: lambda: p.promise(customer_id, amount and Decimal(str(round(amount, 2))), until, words, by),
+                DISPUTED: lambda: p.dispute(customer_id, state.get(f"{form} bill"), words, by),
+                SAYS_PAID: lambda: p.says_paid(customer_id, words, by),
+                PAUSED: lambda: p.pause(customer_id, until, words, by),
+                NOTED: lambda: p.note(customer_id, words, by)}[kind]()
+
+    def done(_) -> str:
+        state.pop(f"words from {customer_id}", None)
+        return "Written down."
+    ask_book(keep, done)
+
+
+def settle_note(customer_id: str, note_id: str, by: str) -> None:
+    ask_book(lambda book: book.payments.settle(customer_id, note_id, by), lambda _: "This note is over.")
 
 
 def ask_trust(do, done: str) -> None:
@@ -464,6 +545,11 @@ def decide(entry: Entry, book: OrderBook, by: str | None) -> None:
     elif status == "not an order":
         st.button("Close, it is not an order", type="primary", key=f"close {id_}", on_click=close_not_an_order,
                   disabled=not by, args=(id_, entry.check_number, by))
+        found = book.shop.find_customer(entry.message.sender) if entry.message.sender else []
+        if len(found) == 1:
+            st.button("Close it, and note it under Payments", key=f"payment {id_}", disabled=not by,
+                      on_click=close_about_payment,
+                      args=(id_, entry.check_number, by, found[0].customer_id, desk.words(entry)))
     elif status == "not read":
         st.warning("Marlo has not read this message. Type the order in, or let Marlo try again.")
         if st.button("Let Marlo try again", key=f"again {id_}"):
@@ -713,6 +799,150 @@ def trust_page(book: OrderBook, by: str | None) -> None:
                                   for e in steps))
 
 
+def reminder_box(a: Account, book: OrderBook, by: str | None) -> None:
+    """The reminder: nothing yet, to read and approve, or approved and on its way."""
+    r, state_now, id_ = a.reminder, a.reminder.state if a.reminder else None, a.customer.customer_id
+    if state_now == SENDING:
+        st.warning("Marlo does not know whether this reminder went out. Look in WhatsApp.")
+        st.text(r.text)
+        with st.container(horizontal=True):
+            st.button("It was sent", key="was sent", disabled=not by, on_click=reminder_sent, args=(r.draft_id, by))
+            st.button("It was not sent", key="was not sent", disabled=not by, on_click=reminder_not_sent,
+                      args=(r.draft_id, by))
+        return
+    if state_now in (DRAFT, APPROVED) and (a.hold or not a.fits(r)):
+        st.warning(plain(f"Do not send the reminder from {r.at:%d %b}. {a.hold or 'Their bills have changed since.'}"))
+        st.button("Put it away", key="drop", disabled=not by, on_click=drop_reminder, args=(r.draft_id, by))
+        return
+    if state_now == DRAFT:
+        p = r.proposal
+        with st.container(border=True, key="draft"):
+            st.markdown(f"**{plain(desk.approach_line(p))}**")
+            if p.because:
+                st.markdown("\n".join(f"- {plain(b)}" for b in p.because))
+            elif p.lookups:
+                st.caption("Nothing in their account calls for anything else.")
+            if p.why_standard:
+                st.caption(plain(p.why_standard + " So this is Marlo's standard text, and nobody looked at their history."))
+            elif p.lookups and p.standard and p.approach in (GENTLE, FIRM):
+                st.caption("The words are Marlo's standard text, because the AI's could not be used.")
+            if p.approach == WAIT:
+                st.button(f"Wait until {p.wait_until:%d %b}", type="primary", key="wait", disabled=not by, on_click=wait_for,
+                          args=(r.draft_id, a, by))
+            st.text_area("The reminder. You can change it" if p.approach in (GENTLE, FIRM) else "If you want to write anyway",
+                         p.text, key=f"reminder {r.draft_id}", height=260)
+            with st.container(horizontal=True):
+                st.button("Approve this reminder", type="primary" if p.approach in (GENTLE, FIRM) else "secondary",
+                          key="approve reminder", disabled=not by, on_click=approve_reminder, args=(r.draft_id, by))
+                st.button("Do not send", key="drop", disabled=not by, on_click=drop_reminder, args=(r.draft_id, by))
+        return
+    if state_now == APPROVED:
+        with st.container(border=True, key="approved"):
+            st.markdown(plain(f"Approved by {r.approved_by}. Not sent yet."))
+            if r.trouble:
+                st.warning(plain(f"It did not reach the customer. {r.trouble}"))
+            st.text(r.text)
+            with st.container(horizontal=True):
+                with whatsapp.Inbox(book.database, book.shop_id) as inbox:
+                    by_marlo = not settings.missing(settings.WHATSAPP) and inbox.may_write(whatsapp.number(a.customer.phone))
+                if by_marlo:
+                    st.button("Send it on WhatsApp", type="primary", key="send reminder", disabled=not by,
+                              on_click=send_reminder, args=(r.draft_id, by))
+                if link := whatsapp.link(a.customer.phone, r.text):
+                    st.link_button("Open it in my WhatsApp", link, disabled=not by)
+                st.button("I sent it", key="i sent it", disabled=not by, on_click=reminder_sent, args=(r.draft_id, by))
+                st.button("Do not send", key="drop", disabled=not by, on_click=drop_reminder, args=(r.draft_id, by))
+            st.caption("“Open it in my WhatsApp” fills in the words, and you press send there. Then press “I sent it” here.")
+        return
+    if a.hold:
+        st.info(plain(a.hold))
+        return
+    with st.container(horizontal=True):
+        asked = st.button("Suggest a reminder", type="primary", key="suggest reminder", disabled=not by)
+        plain_one = st.button("Use the standard text, without AI", key="standard reminder", disabled=not by)
+    if asked or plain_one:
+        with st.spinner("Looking at their account"):
+            suggest_reminder(book, id_, asked)
+        st.rerun()
+
+
+def note_form(a: Account, by: str | None) -> None:
+    id_ = a.customer.customer_id
+    form, waiting = f"said {id_} {len(a.notes)}", state.get(f"words from {id_}")  # a new note starts a new form
+    with st.expander("Write down what they said", expanded=bool(waiting)):
+        kind = st.selectbox("What is it?", list(desk.SAID), index=None, format_func=desk.SAID.get, key=f"{form} kind",
+                            placeholder="Choose")
+        if kind == PROMISED:
+            st.number_input("How much? (₹)", min_value=0.0, value=float(a.total) or None, step=100.0, format="%g",
+                            key=f"{form} amount")
+        if kind == DISPUTED:
+            st.selectbox("Which bill?", [b.order_id for b in a.bills], index=None, key=f"{form} bill",
+                         placeholder="Choose the bill",
+                         format_func={b.order_id: f"{b.order_id}, {b.order_date:%d %b}, {rupees(b.left)}"
+                                      for b in a.bills}.get)
+        if kind in (PROMISED, PAUSED):
+            st.date_input("By which day?" if kind == PROMISED else "Until which day?", None, a.today,
+                          a.today + timedelta(LONGEST_PAUSE), key=f"{form} until", format="DD/MM/YYYY")
+        st.text_area("Their words, or yours", value=waiting or "", key=f"{form} words")
+        st.button("Keep this", key="keep note", disabled=not by or not kind, on_click=keep_note, args=(id_, form, by))
+
+
+def payer_page(a: Account, book: OrderBook, by: str | None) -> None:
+    id_ = a.customer.customer_id
+    st.button("Back to the list", icon=":material/arrow_back:", on_click=open_payer, args=(None,))
+    label, color = desk.payment_badge(a)
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.subheader(plain(a.customer.name), anchor=False, width="content")
+        st.badge(label, color=color)
+    if a.late:
+        disputes = {" ": ["In dispute" if b.order_id in a.disputed else "" for b in a.late]} if a.disputed else {}
+        st.table({"Bill": [b.order_id for b in a.late], "Due": [f"{b.due_date:%d %b}" for b in a.late],
+                  "Late by": [desk.days((a.today - b.due_date).days) for b in a.late],
+                  "Still to pay": [plain(rupees(b.left)) for b in a.late],
+                  **disputes}, hide_index=True)
+        st.markdown(plain(desk.late_line(a)))
+    newest = newest_payment(book.shop)
+    st.caption(plain(f"Owes {rupees(a.owed)} in all, with bills that are not due yet. {a.customer.contact}, "
+                     f"{a.customer.phone}." + (f" The newest payment in the records is from {newest:%d %b}." if newest else "")))
+    if not by:
+        st.info("Choose your name at the top to decide.")
+    reminder_box(a, book, by)
+    if a.notes:
+        st.markdown("**What they said**")
+        for n in a.notes:
+            with st.container(horizontal=True, vertical_alignment="center"):
+                st.markdown(plain(desk.note_line(n)), width="stretch")
+                if n.status in (OPEN, BROKEN) and n.kind != NOTED:
+                    st.button("This is over", key=f"settle {n.note_id}", disabled=not by, on_click=settle_note,
+                              args=(id_, n.note_id, by))
+    note_form(a, by)
+    if steps := book.payments.history(id_):
+        with st.expander("History"):
+            st.markdown("\n".join(f"- {plain(f'{e.at:%d %b, %H:%M}')} · {plain(desk.payment_step(e))}" for e in steps))
+
+
+def payments_page(accounts: list[Account], book: OrderBook) -> None:
+    newest = newest_payment(book.shop)
+    if newest:
+        st.caption(f"The newest payment in the records is from {newest:%d %b %Y}. Add later ones to payments.csv and rebuild "
+                   "before you remind anyone.")
+    if not accounts:
+        st.info("Nobody is late with a payment.")
+    for a in accounts:
+        label, color = desk.payment_badge(a)
+        with st.container(border=True, key=f"payer {a.customer.customer_id}"):
+            with st.container(horizontal=True, vertical_alignment="center"):
+                st.markdown(f"**{plain(a.customer.name)}**", width="content")
+                st.badge(label, color=color)
+                st.space("stretch")
+                st.markdown(f"**{plain(rupees(sum(b.left for b in a.late)))}**", width="content")
+                st.button("Open", key=f"open payer {a.customer.customer_id}", on_click=open_payer,
+                          args=(a.customer.customer_id,))
+            st.markdown(plain(desk.late_line(a)))
+            if a.hold:
+                st.caption(plain(a.hold))
+
+
 def page(book: OrderBook) -> None:
     left, right = st.columns([3, 2], vertical_alignment="bottom")
     left.title("Approval desk", anchor=False)
@@ -731,6 +961,8 @@ def page(book: OrderBook) -> None:
                                         book.trust.records()),
               "deliver": [e for e in everything if e.status == "approved"],
               "closed": [e for e in reversed(everything) if e.status in ("delivered", "cancelled", "rejected")]}
+    accounts = book.payments.accounts()
+    groups["payments"] = [a for a in accounts if not a.hold or a.reminder and a.reminder.state in (APPROVED, SENDING)]
     view = st.segmented_control(
         "Show", list(VIEWS), default="decide", required=True, key="view", label_visibility="collapsed",
         format_func=lambda v: f"{VIEWS[v]} ({len(groups[v])})" if v in groups else VIEWS[v], on_change=show_view)
@@ -741,6 +973,10 @@ def page(book: OrderBook) -> None:
         order_page(book.get(state.order), book, by)
     elif view == "add":
         add_page(book)
+    elif view == "payments" and state.get("payer"):
+        payer_page(book.payments.account(state.payer), book, by)
+    elif view == "payments":
+        payments_page(accounts, book)
     elif view == "trust":
         trust_page(book, by)
     elif groups[view]:
