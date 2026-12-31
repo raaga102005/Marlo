@@ -195,3 +195,16 @@ def test_the_checks_never_spoil_a_correct_answer(shop):
     report = run(make_reader(DEFAULT_MODEL, ask), cases, shop)
     assert [(r.case.message_id, r.problems) for r in report.results if r.problems] == []
     assert report.count(CORRECT) == 70
+
+
+def test_gemma_is_asked_without_the_setting_it_refuses(monkeypatch):
+    sent = {}
+
+    def call(**request):
+        sent[request["model"]] = request["generation_config"]
+        raise _TryAgain("enough")
+    monkeypatch.setattr("marlo.reader.call_gemini", call)
+    for model in ("gemma-4-31b-it", "gemini-3.5-flash-lite"):
+        with pytest.raises(_TryAgain):
+            ask_gemini(model, "a question")
+    assert "thinking_level" not in sent["gemma-4-31b-it"] and sent["gemini-3.5-flash-lite"]["thinking_level"] == "low"

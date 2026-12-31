@@ -31,6 +31,7 @@ PRICES = {
     "gemini-3.1-flash-lite": (Decimal("0.25"), Decimal("1.50")),
     "gemini-3.5-flash-lite": (Decimal("0.30"), Decimal("2.50")),
     "gemini-3.8-flash": (Decimal("1.50"), Decimal("7.50")),
+    "gemma-4-31b-it": (Decimal(0), Decimal(0)),  # an open model; Google offers it on the free tier only
 }
 PAUSES = (2, 8)  # seconds before the second and the third try
 LONGEST_PAUSE = 60  # Gemini's limits are per minute
@@ -267,7 +268,8 @@ def ask_gemini(model: str, question: str) -> Answer:
     reply = call_gemini(
         model=model, system_instruction=INSTRUCTIONS, input=question,
         response_format={"type": "text", "mime_type": "application/json", "schema": FORM},
-        generation_config={"thinking_level": "low", "max_output_tokens": 8000})
+        generation_config={"max_output_tokens": 8000} | (
+            {} if model.startswith("gemma") else {"thinking_level": "low"}))  # Gemma refuses the setting
     if reply.status != "completed" or not reply.output_text:
         raise _TryAgain(f"Gemini stopped early: {reply.status}")
     return Answer(reply.output_text, *tokens(reply))

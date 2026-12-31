@@ -475,7 +475,7 @@ def test_only_the_newest_report_can_be_accepted_and_only_by_the_owner(new_shop):
 
 # Comparing models
 
-def test_three_models_are_compared_and_one_that_stops_gets_no_score(new_shop):
+def test_every_model_is_compared_and_one_that_stops_gets_no_score(new_shop):
     records = new_shop.book.shop
     cases = load_open(records)[:5]
     key = {c.message.text: Form(c.is_order, tuple(FormItem(l.item, l.quantity, l.unit) for l in c.lines), c.customer)
@@ -489,7 +489,7 @@ def test_three_models_are_compared_and_one_that_stops_gets_no_score(new_shop):
         return read
     found = compare.compare(PRICES, cases, records, reader_for=reader_for)
     text = compare.table(found)
-    assert len(found) == 3
+    assert list(found) == list(PRICES)
     assert "| gemini-3.5-flash-lite | 5 of 5 | 0 | 0 | 0 | $0.00100 |" in text
     assert "| gemini-3.8-flash | not finished: the limit is used up |" in text
 

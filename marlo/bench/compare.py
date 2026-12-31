@@ -1,9 +1,9 @@
 """Compare AI models on the open test messages: Reader and Checker together, one model after another.
 
-    python -m marlo.bench.compare --pause 5                 every model in PRICES, three of them
+    python -m marlo.bench.compare --pause 5                 every model in PRICES
     python -m marlo.bench.compare gemini-3.8-flash --pause 5
 
-Three models are 210 calls. The table is also written to model-comparison.md. A model whose limit
+Each model is 70 calls. The table is also written to model-comparison.md. A model whose limit
 runs out is reported as not finished, and is never given a score from part of the messages.
 """
 
