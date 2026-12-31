@@ -331,6 +331,16 @@ def test_a_message_that_says_too_much_is_not_used(shop, message):
     assert p.standard and p.text.endswith("Dhanyavaad.") and "₹28,865" in p.text and "{" not in p.text
 
 
+@pytest.mark.parametrize("message", [
+    "Ji, yeh bills hain: {bills} Kul {amount}.", "Ji, yeh bills hain:\\n{bills}\\nKul {amount}.",
+    "Ji, yeh bills hain:\n- {bills}\nKul {amount}."])
+def test_the_bills_always_stand_on_lines_of_their_own(shop, message):
+    p, _ = ask(shop, LOOK, says(message=message))
+    lines = p.text.splitlines()
+    assert not p.standard and (lines[0], lines[1], lines[-1]) == (
+        "Ji, yeh bills hain:", "- LT-1048, 11 Nov: ₹8,740", "Kul ₹28,865.")
+
+
 def test_the_standard_texts_pass_the_same_check():
     from marlo.followup import _fit_to_send
     assert all(_fit_to_send(text) == text for text in STANDARD.values())

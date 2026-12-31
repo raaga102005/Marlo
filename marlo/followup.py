@@ -67,7 +67,8 @@ in the simple Hindi in Latin letters that Indian shops use on WhatsApp. Say that
 paid already. You may mention a promise they made, without its amount or date.
 - Never write a digit, an amount, a date or a bill number. Write these four places instead, and the shop's records fill \
 them in: {name} the customer, {shop} the shop, {bills} the list of late bills, on a line of its own, {amount} what is \
-late in all. {bills} and {amount} must each be there exactly once.
+late in all. {bills} and {amount} must each be there exactly once. No sentence may run on across {bills}: end one before it, and \
+start a new one after it.
 - No discount, no interest, no threat, no other customers, no links and no way to pay. Promise nothing.
 """
 
@@ -125,14 +126,21 @@ class _Refused(Exception):
     """The records do not bear this out."""
 
 
+def _laid_out(text: str) -> str:
+    """With real line breaks, and the list of bills on lines of its own. The AI does not always manage either."""
+    text = text.replace("\\n", "\n")  # it sometimes writes a backslash and an n
+    text = re.sub(r"[ \t]*\n?[ \t]*(?:[-*•][ \t]*)?\{bills\}[ \t]*\n?[ \t]*", "\n{bills}\n", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
 def _fit_to_send(text: str | None) -> str | None:
     """The message, if it says nothing a reminder may not say, with its places still open."""
-    text = (text or "").strip()
+    text = _laid_out(text or "")
     places = re.findall(r"\{\w+\}", text)
     rest = re.sub(r"\{\w+\}", " ", text)
     if not text or len(text) > LONGEST or places.count("{bills}") != 1 or places.count("{amount}") != 1 \
             or not set(places) <= {"{name}", "{shop}", "{bills}", "{amount}"} \
-            or any(c.isnumeric() or c in "{}@₹" for c in rest) or "://" in rest or NOT_IN_A_REMINDER & set(_words(rest)):
+            or any(c.isnumeric() or c in "{}@₹\\" for c in rest) or "://" in rest or NOT_IN_A_REMINDER & set(_words(rest)):
         return None
     return text
 

@@ -15,7 +15,7 @@ Indian wholesalers. It is built in 12 blocks: see [the block plan](docs/build-bl
 | 8. Investigator | Built: suggests what an unclear order means, with the past orders behind it. 19 of 20 right, none wrong |
 | 9. Trust | Built: small orders can pass for customers the owner picks, and one mistake ends that. The AI runs are still to do |
 | 10. Connections | Built: a voice note becomes a draft invoice in Tally. The AI part was tried live on seven made-up samples; not yet with real WhatsApp or Tally |
-| 11. Payment follow-up | Built: drafts reminders for late payments, and none leaves without a person. Not yet scored with the AI |
+| 11. Payment follow-up | Built: drafts reminders for late payments, and none leaves without a person. With the AI, 7 of 8 made-up cases right |
 | 12. Shops and logins | Built: a login opens one shop only, and tests show it cannot read or change another's data. Not yet online |
 
 ## Block 1: Shop records
@@ -711,8 +711,18 @@ python -m marlo.bench.late gentle
 python -m marlo.bench.late ai --pause 5
 ```
 
-30 December 2026, 8 made-up cases, no AI asked yet: the answer key gets 8 of 8, so every right answer can be reached.
-Always being friendly gets 3 of 8. The run with `ai` is still to be done and takes about 16 to 50 calls.
+The answer key gets 8 of 8, so every right answer can be reached. Always being friendly gets 3 of 8.
+
+31 December 2026, `gemini-3.5-flash-lite`, 8 made-up cases, run twice:
+
+| Run | Right approach | AI's own words used | Cost each | AI calls |
+| --- | --- | --- | --- | --- |
+| First | 7 | 5 of 6 | $0.00095 | 18 |
+| Second | 7 | 4 of 5 | $0.00095 | 19 |
+
+Each run got a different case wrong, and both times Marlo suggested a friendly reminder where a firmer one or a phone call was
+right. Where the AI's words were not used, the standard text took their place. The first run also showed messy line breaks around
+the list of bills. Plain code puts that right now. Eight cases are few, so this is a first impression and not a rate.
 
 ### Not here yet
 
