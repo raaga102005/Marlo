@@ -13,7 +13,7 @@ Indian wholesalers. It is built in 12 blocks: see [the block plan](docs/build-bl
 | 6. Approval desk | Built: runs on your own computer, not online yet |
 | 7. Order flow | Built: an order survives a restart while it waits, or halfway through a step |
 | 8. Investigator | Built: suggests what an unclear order means, with the past orders behind it. 19 of 20 right, none wrong |
-| 9. Trust | Built: small orders can pass for customers the owner picks, and one mistake ends that. The AI runs are still to do |
+| 9. Trust | Built: small orders can pass for customers the owner picks, and one mistake ends that. Practice report and model comparison run with live AI |
 | 10. Connections | Built: a voice note becomes a draft invoice in Tally. The AI part was tried live on seven made-up samples; not yet with real WhatsApp or Tally |
 | 11. Payment follow-up | Built: drafts reminders for late payments, and none leaves without a person. With the AI, 7 of 8 made-up cases right |
 | 12. Shops and logins | Built: a login opens one shop only, and tests show it cannot read or change another's data. Not yet online |
@@ -538,10 +538,27 @@ ordered. Each figure opens to the messages behind it. `data/practice/past_messag
 30 of them for orders in `data/kirana/orders.csv`. With `--prepared`, no AI is asked: the answers are in the file,
 with four problems planted, to show what a report looks like. It says nothing about the AI.
 
+31 December 2026, `gemini-3.5-flash-lite`: 29 of 32 right, 3 that Marlo would have asked about, none missed. In two
+of the three the customer had left it open which dal or which surf they meant. For the third, Gemini was
+overloaded and gave no answer in three tries.
+
 ### Comparing AI models
 
-`python -m marlo.bench.compare --pause 5` scores the three models in `PRICES` on the 70 open messages. That is at
-least 210 calls. A model that runs out of calls gets no score.
+`python -m marlo.bench.compare --pause 5` scores the models in `PRICES` on the 70 open messages, 70 calls each. A model
+that runs out of calls gets no score. 31 December 2026, Reader and Checker together, on the free tier:
+
+| Model | Correct | Caught | Missed | No answer | Cost per message | Seconds per message |
+| --- | --- | --- | --- | --- | --- | --- |
+| gemini-3.1-flash-lite | 70 of 70 | 0 | 0 | 0 | $0.00063 | 1.3 |
+| gemini-3.5-flash-lite (Marlo's default) | 69 of 70 | 1 | 0 | 0 | $0.00057 | 3.0 |
+| gemma-4-31b-it | 38 of 70 | 32 | 0 | 31 | free tier only | 47.0 |
+| gemini-3.8-flash | not scored | | | | | |
+
+- No model missed a mistake. The two Flash-Lite models are too close to call: the default got all 70 right the day before.
+- Gemma was overloaded or took over 30 seconds for 31 messages, which count as caught because a person would type
+  them in. Of the 39 it answered, 38 were right. So this says it is too unreliable on the free tier, not that it reads badly.
+- The free tier allows `gemini-3.8-flash` 20 calls a day, too few for the test. It needs the paid tier.
+- The Reader's instructions were tuned on these messages with the default model.
 
 ### Good to know
 
@@ -551,11 +568,6 @@ least 210 calls. A model that runs out of calls gets no score.
   someone who means harm.
 - Twenty or even forty clean orders can still hide a real error rate of several percent. The desk always shows how
   many orders are behind a score.
-
-### Still to do
-
-No AI was asked for this block. A practice report with the AI takes at least 32 calls, the comparison of three models
-at least 210.
 
 ## Block 10: Connections
 
