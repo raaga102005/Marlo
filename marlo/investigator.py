@@ -70,8 +70,8 @@ answer.customer_id: only when it is open who the customer is and past orders fit
 possible customers. Otherwise null.
 
 answer.question: one short, polite message to the customer that asks for everything still open, in the \
-language and script they wrote in. Name the products they can choose from. Say nothing about other \
-customers. null if your findings leave nothing open.
+language and script they wrote in: Hindi in Latin letters is answered in Latin letters. \
+Name the products they can choose from. Say nothing about other customers. null if your findings leave nothing open.
 """
 
 ANSWER_TOOL = {

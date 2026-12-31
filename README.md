@@ -12,7 +12,7 @@ Indian wholesalers. It is built in 12 blocks: see [the block plan](docs/build-bl
 | 5. Order book | Built: approving twice creates one order and one invoice |
 | 6. Approval desk | Built: runs on your own computer, not online yet |
 | 7. Order flow | Built: an order survives a restart while it waits, or halfway through a step |
-| 8. Investigator | Built: suggests what an unclear order means, with the past orders behind it. Not yet scored with the AI |
+| 8. Investigator | Built: suggests what an unclear order means, with the past orders behind it. 19 of 20 right, none wrong |
 | 9. Trust | Built: small orders can pass for customers the owner picks, and one mistake ends that. The AI runs are still to do |
 | 10. Connections | Built: a voice note becomes a draft invoice in Tally. Tested against stand-ins only, not yet with real WhatsApp, Tally or AI |
 | 11. Payment follow-up | Built: drafts reminders for late payments, and none leaves without a person. Not yet scored with the AI |
@@ -462,16 +462,22 @@ database, and the spreadsheets do not hold orders approved in Marlo.
 
 ### Results
 
-30 December 2026, on both record systems. No AI was asked yet:
-
 | Who answers | Right | Too careful | Wrong |
 | --- | --- | --- | --- |
-| The answer key | 20 | 0 | 0 |
-| Always copying the last order | 9 | 7 | 4 |
+| The AI, first run | 18 | 2 | 0 |
+| The AI, second run | 19 | 1 | 0 |
+| The answer key, no AI | 20 | 0 | 0 |
+| Always copying the last order, no AI | 9 | 7 | 4 |
 
-The first line shows that the 20 right answers can be reached from the records and pass the checks. It
-says nothing about how good the AI is. The second shows what a guesser scores. The run with `ai` is still
-to be done and takes about 40 to 120 calls.
+"Too careful" means it asked the customer although the past orders show the answer. The AI runs were on
+31 December 2026 with `gemini-3.5-flash-lite` and Marlo's database, about two calls and $0.0015 for each order,
+and about 5 seconds. Between the two, one line was added to the instructions, because a customer who wrote
+Hindi in Latin letters was twice asked back in Devanagari. The AI does not answer the same way every time, so
+the difference of one order says little.
+
+In three of the 20 orders of the first run the AI's answer could not be used, and plain code drafted the question.
+These 20 orders were written together with the rules and are few, so expect real messages to do worse. The answer
+key and the last-order guesser, on 30 December, gave the same on both record systems.
 
 ## Block 9: Trust
 
