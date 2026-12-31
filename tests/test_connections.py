@@ -147,7 +147,8 @@ class Shop:
         self.tally.fill(self.book.shop)
         self.web = TestClient(make_app(self.connector, PHONE, SECRET, "my words"))  # not entered, so no thread runs
 
-    def listen(self, folder, media):
+    def listen(self, folder, media, products=()):
+        self.products = products
         if self.failing:
             raise self.failing
         return make_listener(ask=lambda *_: Answer(json.dumps({"text": self.hears}), 100, 10))(folder, media)
@@ -280,6 +281,16 @@ def test_the_listener_sends_the_sound_to_gemini(tmp_path, monkeypatch):
     monkeypatch.setattr("marlo.listener.call_gemini", lambda **request: asked.update(request) or Done)
     assert make_listener()(tmp_path, keep(tmp_path, b"abc", "audio/ogg; codecs=opus")).text == "do bori cheeni"
     assert asked["input"][0]["content"][1] == {"type": "audio", "mime_type": "audio/ogg", "data": "YWJj"}
+    assert "Parmal" not in asked["system_instruction"]
+    make_listener()(tmp_path, keep(tmp_path, b"abc", "audio/ogg"), ["Parmal Rice / परमल चावल"])
+    assert "never swap" in asked["system_instruction"] and "Parmal Rice" in asked["system_instruction"]
+
+
+def test_the_listener_gets_the_shops_product_names(shop):
+    shop.hears = "do bori cheeni"
+    shop.arrive("w1", "audio", id="m1")
+    shop.connector.work()
+    assert "Parmal Rice / परमल चावल" in shop.products and len(shop.products) == len(shop.book.shop.list_products())
 
 
 def test_a_reading_that_was_cut_off_does_not_listen_twice(shop):

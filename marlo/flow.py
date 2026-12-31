@@ -28,7 +28,7 @@ from langgraph.types import Command, interrupt
 from marlo.checker import check
 from marlo.forms import Draft, DraftLine, Investigation, Media, Message, NotSetUp, Reply
 from marlo.orderbook import AlreadyDecided, CannotApprove, Changed, Decision, Entry, OrderBook, WrongStep
-from marlo.listener import Heard, listen
+from marlo.listener import Heard, listen, product_words
 from marlo.reader import read
 from marlo.records import NotFound, RecordsUnavailable, store
 
@@ -53,7 +53,7 @@ class Run:
     book: OrderBook
     reader: Callable[[Message], Reply]
     model: str | None
-    listener: Callable[[Path, Media], Heard]
+    listener: Callable[..., Heard]
     investigator: Callable[[Entry], Investigation] | None = None
     result: Any = None
     error: Exception | None = None
@@ -70,7 +70,7 @@ def _read(place: Place, runtime: Runtime[Run]) -> Place:
         return {"next": "check"}
     try:
         if entry.message.media and entry.heard is None:
-            found = run.listener(run.book.media, entry.message.media)
+            found = run.listener(run.book.media, entry.message.media, product_words(run.book.shop))
             entry = run.book.record_heard(id_, found.text, run.model, found.cost_usd)
         reply = run.reader(entry.message)
     except Exception as e:  # whatever went wrong with the AI, a person can type the order in
@@ -175,7 +175,7 @@ def _graph() -> StateGraph:
 class OrderFlow:
     def __init__(self, book: OrderBook, reader: Callable[[Message], Reply] = read, model: str | None = None,
                  investigator: Callable[[Entry], Investigation] | None = None,
-                 listener: Callable[[Path, Media], Heard] = listen):
+                 listener: Callable[..., Heard] = listen):
         """Without an `investigator`, unclear orders go to a person with no suggestion."""
         self.book, self._reader, self._model, self._investigator = book, reader, model, investigator
         self._listener = listener

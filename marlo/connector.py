@@ -21,7 +21,7 @@ from marlo import settings
 from marlo.flow import Busy, OrderFlow
 from marlo.forms import OTHER, Media, Message, NotSetUp
 from marlo.investigator import make_investigator
-from marlo.listener import listen
+from marlo.listener import listen, product_words
 from marlo.media import keep
 from marlo.orderbook import AlreadyDecided, OrderBook, WrongStep
 from marlo.people import INDIA
@@ -144,7 +144,7 @@ class Connector:
         if media is None:
             return text or "(an empty message)"
         try:
-            heard = self._listener(book.media, media).text
+            heard = self._listener(book.media, media, product_words(book.shop)).text
         except (ReaderFailed, NotSetUp) as e:
             heard = f"(a {media.kind}. {e})"
         return "\n".join(t for t in (text, heard) if t)
