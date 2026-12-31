@@ -14,7 +14,7 @@ Indian wholesalers. It is built in 12 blocks: see [the block plan](docs/build-bl
 | 7. Order flow | Built: an order survives a restart while it waits, or halfway through a step |
 | 8. Investigator | Built: suggests what an unclear order means, with the past orders behind it. 19 of 20 right, none wrong |
 | 9. Trust | Built: small orders can pass for customers the owner picks, and one mistake ends that. The AI runs are still to do |
-| 10. Connections | Built: a voice note becomes a draft invoice in Tally. Tested against stand-ins only, not yet with real WhatsApp, Tally or AI |
+| 10. Connections | Built: a voice note becomes a draft invoice in Tally. The AI part was tried live on seven made-up samples; not yet with real WhatsApp or Tally |
 | 11. Payment follow-up | Built: drafts reminders for late payments, and none leaves without a person. Not yet scored with the AI |
 | 12. Shops and logins | Built: a login opens one shop only, and tests show it cannot read or change another's data. Not yet online |
 
@@ -604,6 +604,18 @@ If Tally runs without a licence and only takes the first days of a month, add `M
 file. `MARLO_TALLY_SALES`, `MARLO_TALLY_VOUCHER` and `MARLO_TALLY_URL` change the sales ledger, the voucher type and the
 address.
 
+### Tried with the live AI
+
+On 2026-12-31, with `gemini-3.5-flash-lite`: five voice notes spoken by a computer voice, four of them in WhatsApp's own
+sound format, and two drawn list photos, all made up. The first run got 5 of 7 fully right. It heard "parmal" as "parwal"
+and read "सूजी" as "सूची"; both came out as a question to the customer, not as a wrong product. A number drowned out by noise
+was dropped without the `[?]` mark.
+
+The AI now gets the shop's product names as a spelling aid and a clearer rule about noise, and those three came out right. In
+an extra voice note, two things the shop does not sell were written down as said, not turned into something it does sell.
+The fix was made on these same samples, so it is no proof for others. The samples are clearer than real voice notes and real
+handwriting.
+
 ### Rules it keeps: voice notes and photos
 
 - One AI call writes down the words, and then the Reader reads them like any message. So a voice note costs two calls.
@@ -636,9 +648,9 @@ address.
 
 ### Not here yet
 
-- **None of this has met the real thing.** The tests use a pretend WhatsApp, a pretend Tally and prepared AI answers, built
-  from their documentation. Expect small repairs on first contact, most likely with Tally.
-- How well the AI understands real voice notes and handwriting is not measured.
+- **WhatsApp and Tally have not met the real thing.** The tests use a pretend WhatsApp and a pretend Tally, built from their
+  documentation. Expect small repairs on first contact, most likely with Tally.
+- How well the AI understands real people's voices and real handwriting is not measured (see the live try above).
 - Several short messages that belong to one order become several orders.
 - Tally's stock and balances are compared, not taken over. An order cancelled after it went to Tally has to be deleted there
   by hand, and the desk says so.
